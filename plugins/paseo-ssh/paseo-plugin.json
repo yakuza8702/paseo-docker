@@ -1,0 +1,23 @@
+{
+  "id": "paseo-ssh",
+  "name": "SSH",
+  "description": "Remote SSH operations: host inventory, managed keys, Paseo terminals, SFTP, tunnels and cluster commands.",
+  "requirements": {
+    "paseo": ">=0.18.2"
+  },
+  "media": [],
+  "build": [
+    [
+      "npm",
+      "ci",
+      "--omit=dev",
+      "--omit=optional",
+      "--no-audit",
+      "--no-fund"
+    ],
+    [
+      "node",
+      "scripts/patch-ssh2.cjs"
+    ]
+  ]
+}

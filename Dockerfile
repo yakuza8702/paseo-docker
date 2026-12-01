@@ -240,7 +240,7 @@ ENV PATH="/home/paseo/.npm-global/bin:/opt/agent-home/.local/bin:/home/paseo/.lo
     PASEO_LISTEN="0.0.0.0:6767" \
     PASEO_WEB_UI_ENABLED="true" \
     PASEO_PLUGIN_BOOTSTRAP="1" \
-    PASEO_PLUGINS="liuxing7954/dsh-paseo ajma/adb /opt/paseo-plugins/paseo-connector"
+    PASEO_PLUGINS="liuxing7954/dsh-paseo ajma/adb /opt/paseo-plugins/paseo-connector /opt/paseo-plugins/paseo-ssh"
 
 # Pre-create the state tree. A bind mount hides it, but an anonymous volume is
 # initialised from these directories, and their ownership is what keeps the
@@ -278,13 +278,24 @@ COPY entrypoint.sh /usr/local/bin/paseo-entrypoint
 RUN chmod 755 /usr/local/bin/paseo-entrypoint
 
 # ---------------------------------------------------------------------------
-# First-party plugin: the Connector port
+# First-party plugins: the Connector and SSH ports
 # ---------------------------------------------------------------------------
-# A directory-source plugin. It is installed by the same bootstrap pass that
+# Directory-source plugins. They are installed by the same bootstrap pass that
 # installs the registry plugins, because Paseo compiles a plugin's client bundle
 # from its directory and caches it under the daemon home.
+#
+# paseo-ssh has a runtime dependency (ssh2). Paseo supplies @getpaseo/plugin and
+# zod, but not ssh2, so install production dependencies in the image. The patch
+# script removes ssh2's two optional native probes, which Paseo's bundler cannot
+# load, and shims CommonJS __dirname for the ESM server bundle.
 COPY plugins/paseo-connector /opt/paseo-plugins/paseo-connector
-RUN chmod -R a+rX /opt/paseo-plugins
+COPY plugins/paseo-ssh /opt/paseo-plugins/paseo-ssh
+RUN set -eu; \
+    cd /opt/paseo-plugins/paseo-ssh; \
+    npm ci --omit=dev --omit=optional --no-audit --no-fund; \
+    node scripts/patch-ssh2.cjs; \
+    cd /; \
+    chmod -R a+rX /opt/paseo-plugins
 
 # ---------------------------------------------------------------------------
 # Verification

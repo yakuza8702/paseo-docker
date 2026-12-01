@@ -1,0 +1,9 @@
+This plugin is a Paseo port of @linxin666/dsh-ssh 0.4.22
+(https://github.com/zhu1090093659/dsh-web/tree/dev/packages/dsh-ssh),
+Copyright the dsh-web authors, licensed under the Apache License, Version 2.0.
+
+The ssh2 engine, host store, ssh_config parser, SFTP/tunnel/cluster modules and
+the agent-tool semantics are derived from that package. The DSH HTTP routes,
+WebSocket terminal, global tool registry, system-prompt section and cordis
+service are replaced with Paseo RPCs, subscriptions, agent tools and Paseo's
+terminal tab. See PARITY.md for the mapping and the deliberate differences.

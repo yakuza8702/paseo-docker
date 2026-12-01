@@ -186,13 +186,14 @@ The seed merges: unknown keys and existing values survive, and only
 
 ## How the plugins are bootstrapped
 
-Three plugins are bootstrapped:
+Four plugins are bootstrapped:
 
 | Plugin | Source | What it adds |
 | --- | --- | --- |
 | `dsh-paseo` | `liuxing7954/dsh-paseo` | DeepSeek Harness as a native Paseo provider |
 | `adb` | `ajma/adb` | Android device management |
 | `paseo-connector` | `/opt/paseo-plugins/paseo-connector` | GitHub/Gitea/Cloudflare tools + a **Connector** sidebar page (see below) |
+| `paseo-ssh` | `/opt/paseo-plugins/paseo-ssh` | Remote SSH host inventory, terminals, SFTP, tunnels, cluster commands + six `ssh_*` agent tools (see below) |
 
 The Freebuff **terminal plugin** is deliberately not installed — the `freebuff`
 CLI itself is present and can be run from any terminal.
@@ -210,7 +211,7 @@ On start, `entrypoint.sh`:
 
 1. waits up to 180s for `http://127.0.0.1:6767/api/health`;
 2. reads `paseo plugin ls --json` and, for each entry in `PASEO_PLUGINS`
-   (`liuxing7954/dsh-paseo`, `ajma/adb`, `/opt/paseo-plugins/paseo-connector`),
+   (`liuxing7954/dsh-paseo`, `ajma/adb`, `/opt/paseo-plugins/paseo-connector`, `/opt/paseo-plugins/paseo-ssh`),
    runs `paseo plugin add <source>` only if that plugin ID is absent;
 3. skips `paseo plugin enable` when the plugin already reports `running`;
 4. writes `paseo-home/.paseo/.plugins-bootstrapped` only if every plugin ended
@@ -229,68 +230,77 @@ docker exec -u 1000 paseo paseo plugin ls --json
 
 ## Connector plugin (first-party port)
 
-`plugins/paseo-connector/` is a Paseo plugin, not a DSH bundle. It is the port
-of the DSH `connector` bundle, and it is what makes the tools usable by **any**
-agent in Paseo, not only DSH agents.
+`plugins/paseo-connector/` is a Paseo plugin, not a DSH bundle. It ports the
+DSH connector's **reference-only** model and its status page, and it is what
+makes the tools usable by **any** agent in Paseo, not only DSH agents.
 
 | DSH construct | Paseo construct |
 | --- | --- |
-| `ctx.tool(...)` global registry | `defineAgentTool` + `agent.open.before` hook |
+| `ctx.tool(...)` global registry | `defineAgentTool` + `agent.open.before` |
 | `/api/connector` host routes | `server.handle(<defineRpc>)` |
-| `$DSH_HOME/.credentials.yaml` refs | `server.registerSettings(connectorSettings)` |
+| `$DSH_HOME/.credentials.yaml` refs | same YAML references, resolved per call |
 | sidebar page in the client bundle | `client.addSidebarHeaderItem` + `client.addScreen` |
+
+**The page stores reference names only.** Each provider alias names a credential
+reference (`GITHUB_TOKEN`); the value is resolved when a tool or Test connection
+needs it. Nothing returns a token, a mask, a length, or a fragment. The card
+shows `default → GITHUB_TOKEN`, a resolved badge, `auto-renew on/off` (whether
+the refresh reference resolves), and the source layer (`file`, `env`,
+`user-env`, `project-env`). The Gitea card also has the Base URL form.
+
+Resolution order, matching DSH:
+
+1. `$DSH_HOME/.credentials.yaml` under `refs:` (default `~/.dsh/.credentials.yaml`)
+2. the daemon process environment
+3. `.env` in the calling agent's working directory (`project-env`)
+4. `$DSH_HOME/.env` (`user-env`)
+
+Writes are atomic and `0600`; unrelated top-level sections of the YAML document
+are preserved. A read error other than `ENOENT` makes a write fail closed rather
+than replacing the document with an empty store.
+
+**Login is OAuth for every provider; no token is typed anywhere.** GitHub uses
+the device flow, Cloudflare an authorization-code + PKCE flow (public client, no
+secret), and Gitea an authorization-code flow whose client secret is itself a
+credential reference (`GITEA_CLIENT_SECRET`). A completed login writes the access
+token and, when issued, the refresh token into the YAML document through the two
+references the alias already names. Logout removes both references and abandons
+any pending flow.
+
+The old Paseo port kept raw tokens in
+`paseo-home/.paseo/plugin-connector/credentials.json`. On first start the plugin
+moves those values into the reference document and removes the old file **only
+when every value was represented exactly**. If a newer managed or ambient value
+differs, the legacy file is kept so no credential is silently lost. The old
+`giteaClientSecret` setting is moved to its reference and the Connector page
+clears the settings copy once the reference resolves.
 
 **Agent tools** (attached to every session Paseo opens, whatever the provider):
 
 | Tool | Verbs |
 | --- | --- |
-| `connector_status` | read: which providers are connected, and the credential *source* — never a token |
+| `connector_status` | read: per-alias reference, source, liveness; never a token |
 | `connector_repos_list` | read: repositories, most recently pushed first |
-| `connector_repo_actions` | read: `prs`, `issues`, `branches`, `commits`, `pr_files`, `pr_diff`, `blame`; write: `comment`, `issue_create`, `issue_state`, `pr_create`, `pr_merge`, `set_labels` |
+| `connector_repo_actions` | read: `prs`, `issues`, `branches`, `actions_logs`, `commits`, `blame`, `pr_files`, `pr_diff`; write: `comment`, `edit_issue`, `pull_comment`, `create_branch`, `run_dispatch`, `run_cancel`, `run_rerun`, `delete_run`, `delete_branch`, `create_tag`, `set_labels`, `add_assignees`, `issue_create`, `issue_state`, `pr_create`, `pr_merge` |
 | `connector_file` | read: `read_tree`, `read_file`; write: `put_file` |
-| `connector_cloudflare` | read: `zones`, `dns_records`; write: `dns_record_create`, `dns_record_delete` |
+| `connector_cloudflare` | read: `zones`, `dns_records`, `waf_rules`, `access_rules`, `zone_settings`, `ddos_overrides`, `analytics`, `security_events`, `botnet_feed`; write: `dns_record_create`, `dns_record_patch`, `dns_record_delete`, `waf_rule_set`, `waf_rule_add`, `waf_rule_patch`, `waf_rule_delete`, `access_rule_create`, `access_rule_patch`, `access_rule_delete`, `zone_setting_edit`, `ddos_override_set` |
+| `connector_push` | dry-run by default; pushes a workspace project through a 0600 askpass file, never argv or a remote URL |
 
 Every description still opens with `READ ✓` or `WRITE ⚠`, so a model that reads
 only the description knows whether a call mutates anything.
 
-**Logging in is OAuth for every provider — there is no token field.** This
-matches the DSH bundle, which also never asked for a token.
+The page mirrors the DSH status surface: provider cards, aliases, the reference
+editor (`Set reference` / `Reference`), Test connection, Logout, and the Gitea
+Base URL form. It renders loading, busy, disabled, resolved, unresolved, expired
+and error states. `Logout` asks for confirmation; a value that still resolves
+from an environment layer is reported as such instead of pretending it is gone.
 
-| Provider | Flow | What you need |
-| --- | --- | --- |
-| GitHub | Device flow | A public OAuth App **client id** (no secret). Paseo shows a code; approve it on `github.com/login/device` |
-| Cloudflare | Authorization code + PKCE | A public OAuth client id (no secret) |
-| Gitea | Authorization code | Instance URL, client id, client secret, and `<origin>/oauth/callback/gitea` registered as the redirect URI |
-
-GitHub's device flow needs no callback, so it works behind any network. The two
-redirect flows land on a listener the plugin starts itself on port **53682**
-(published in `docker-compose.yml`); set **Callback origin** on the page when the
-daemon sits behind a proxy, and register `<callback origin>/oauth/callback/cloudflare`
-or `…/gitea` on the provider's OAuth app. If a redirect cannot reach the daemon,
-paste the `code` from the callback URL into "Finish".
-
-Tokens are written by the login into `paseo-home/.paseo/plugin-connector/credentials.json`
-(mode 0600) — never into the settings document, never to the client, and never
-to a model. The page only ever shows the connection state and the signed-in
-account.
-
-Each provider is rendered as a card, mirroring the DSH bundle:
-
-```text
-GitHub                                              [resolved]
-default   GITHUB_TOKEN   [resolved]   auto-renew on   file
-Signed in as octocat
-[Logout]  [Test connection]  [Login]
-```
-
-- The **badge** is the login indicator: `resolved` (connected), `pending`
-  (login in flight), `not connected`.
-- **Test connection** makes one real call with the stored token and reports the
-  answer, so a "connected" badge can be proven rather than assumed.
-- **Logout** deletes the stored credential from the daemon.
-- The client id / instance URL fields appear only while a provider is not
-  connected, and `auto-renew` reflects whether the login returned a refresh
-  token.
+GitHub's device flow needs no callback. The two redirect flows land on a listener
+the plugin starts itself on port **53682** (published in `docker-compose.yml`);
+set **Callback origin** when the daemon sits behind a proxy, and register
+`<callback origin>/oauth/callback/cloudflare` or `…/gitea` on the provider's OAuth
+app. If a redirect cannot reach the daemon, paste the `code` from the callback
+URL into "Finish".
 
 Two behaviours worth knowing:
 
@@ -301,7 +311,62 @@ Two behaviours worth knowing:
 
 To change the plugin, edit `plugins/paseo-connector/` and rebuild — the image
 copies it to `/opt/paseo-plugins/paseo-connector` and the bootstrap installs it
-as a directory source.
+as a directory source. `npm run typecheck` and `npm test` run in the plugin
+directory; the latter exercises the credential resolver and action parity with
+Node's TypeScript type stripping.
+
+## SSH plugin (first-party port)
+
+`plugins/paseo-ssh/` is a Paseo port of `@linxin666/dsh-ssh` **0.4.22**
+(`dev` @ `5d92795`). The daemon half keeps the ssh2 engine (persistent pool,
+ProxyJump chains, ProxyCommand, key/password/agent auth, agent forwarding,
+exec, PTY, SFTP, tunnels, cluster). The DSH HTTP routes, WebSocket terminal,
+global tools and `dshSsh` service are replaced with Paseo RPCs,
+subscriptions, `defineAgentTool` and Paseo's own terminal tab.
+
+| DSH construct | Paseo construct |
+| --- | --- |
+| `/api/dsh-ssh/*` routes | `server.handle(<defineRpc>)` |
+| WebSocket PTY terminal | Paseo terminal tab + daemon PTY bridge |
+| `ctx.tools.register(...)` | `defineAgentTool` + `agent.open.before` |
+| `ctx.systemPrompt.section(...)` | `agent.open.before` → `appendSystemPrompt` |
+| `ctx.provide('dshSsh', ...)` | RPCs only; Paseo has no cross-plugin service registry |
+| native DSH center panel | `addScreen` + `addSidebarHeaderItem` (React Native) |
+
+**What the screen does.** Hosts (CRUD, search, grouping, test, import
+`~/.ssh/config` and the DSH store), managed keys, terminal sessions, transfers,
+tunnels and cluster runs. The **Terminal** tab opens the SSH shell in Paseo's
+own terminal tab, in a workspace you choose. That is what gives ANSI rendering,
+input, resize, scrollback and mobile keyboards on web, iOS and Android;
+keyboard-interactive 2FA is answered in the terminal.
+
+**Agent tools.** `ssh_list`, `ssh_exec`, `ssh_upload`, `ssh_download`,
+`ssh_tunnel`, `ssh_cluster`, attached to every agent session. Hosts must be
+configured in the screen first; the tools cannot create or edit hosts. The
+system-prompt announcement is off by default and enabled in the plugin's
+settings.
+
+**Paths.** `ssh_upload` reads a daemon-local path and `ssh_download` writes a
+daemon-local path. The Transfer tab also has daemon-local upload/download on
+every platform. **Device file transfer is web-only**: the public Paseo plugin
+SDK has no document picker, so iOS/Android cannot select a device file. Web
+uploads are sent in 4 MiB binary RPC chunks (below Android's 16 MiB limit) and
+downloads are buffered in memory before the browser save.
+
+**Data.** Hosts and managed keys live in
+`paseo-home/.paseo/plugin-paseo-ssh/hosts.json` (`0600`, atomic writes);
+passwords and passphrases are plaintext there, the same trust model as DSH.
+Staging is under `paseo-home/.paseo/plugin-paseo-ssh/staging/`.
+
+**Build detail.** `ssh2` is a runtime dependency. The image runs
+`npm ci --omit=dev --omit=optional` and `scripts/patch-ssh2.cjs`, which removes
+ssh2's two optional native probes (Paseo's bundler has no `.node` loader) and
+shims CommonJS `__dirname` for the ESM server bundle. Paseo skips npm lifecycle
+scripts, so the patch is also declared as `build` in `paseo-plugin.json`.
+
+Full parity inventory and remaining gaps: `plugins/paseo-ssh/PARITY.md`.
+Tests: `npm run typecheck`, `npx vitest run`, and the optional live-daemon
+`PASEO_SSH_E2E=1` test described in the plugin README.
 
 ## Known limits
 

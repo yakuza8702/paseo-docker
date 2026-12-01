@@ -3,28 +3,65 @@ import { z } from "zod";
 
 export const providerId = z.enum(["github", "gitea", "cloudflare"]);
 
+export const livenessSchema = z.object({
+  state: z.enum(["live", "expired", "unreachable", "unknown"]),
+  login: z.string().optional(),
+  reason: z.string().optional(),
+});
+
+/** One alias row: the reference NAME and public facts about it. Never a value. */
+export const aliasStateSchema = z.object({
+  alias: z.string(),
+  credentialRef: z.string(),
+  resolved: z.boolean(),
+  /** `file`, `env`, `user-env` or `project-env`; never a value. */
+  source: z.string().nullable(),
+  refreshCredentialRef: z.string(),
+  refreshResolved: z.boolean(),
+  liveness: livenessSchema.nullable(),
+});
+
 /** Per-provider state. Never carries a token value. */
 export const providerStateSchema = z.object({
   id: providerId,
   label: z.string(),
+  /** At least one alias resolves. */
   connected: z.boolean(),
   login: z.string().nullable(),
   detail: z.string().nullable(),
-  /** Name of the stored credential, shown as the reference (never its value). */
+  /** Default alias's reference name. */
   credentialRef: z.string(),
-  /** True when the login returned a refresh token. */
+  /** Whether the default alias has a resolving refresh reference. */
   autoRenew: z.boolean(),
-  /** Where the credential lives, relative to the daemon home. */
+  /** Where the default alias resolves from, e.g. `file`; never a value. */
   storedAt: z.string(),
+  source: z.string().nullable(),
+  defaultAlias: z.string(),
+  aliases: z.array(aliasStateSchema),
+  /** Gitea only: the instance origin shown by the Base URL form. */
+  baseUrl: z.string().nullable(),
 });
 
 export const connectorStatusRpc = defineRpc({
   name: "connector.status",
-  input: z.object({}),
+  input: z.object({
+    /** Probe token liveness with one cheap authenticated call per resolved alias. */
+    probe: z.boolean().optional(),
+  }),
   output: z.object({
     providers: z.array(providerStateSchema),
     tools: z.array(z.string()),
     callbackBase: z.string().nullable(),
+    /** Where managed references live; a path, never a value. */
+    storePath: z.string(),
+    /** Non-secret setup facts for the login panel. */
+    settings: z.object({
+      giteaBaseUrl: z.string(),
+      githubClientIdConfigured: z.boolean(),
+      giteaClientIdConfigured: z.boolean(),
+      cloudflareClientIdConfigured: z.boolean(),
+      giteaClientSecretConfigured: z.boolean(),
+    }),
     /** An in-flight login, so a reloaded page can restore the card. */
     pendingLogin: z
       .object({
@@ -45,7 +82,7 @@ export const connectorStatusRpc = defineRpc({
  */
 export const connectorLoginStartRpc = defineRpc({
   name: "connector.login.start",
-  input: z.object({ provider: providerId }),
+  input: z.object({ provider: providerId, alias: z.string().optional() }),
   output: z.discriminatedUnion("mode", [
     z.object({
       mode: z.literal("device"),
@@ -85,17 +122,19 @@ export const connectorLoginCompleteRpc = defineRpc({
   output: z.object({ ok: z.boolean(), message: z.string() }),
 });
 
-/** Live check: make one real call with the stored token. */
+/** Live check: make one real call with the resolved token. */
 export const connectorTestRpc = defineRpc({
   name: "connector.test",
-  input: z.object({ provider: providerId }),
+  input: z.object({ provider: providerId, alias: z.string().optional() }),
   output: z.object({ ok: z.boolean(), message: z.string() }),
 });
 
 export const connectorLogoutRpc = defineRpc({
   name: "connector.logout",
-  input: z.object({ provider: providerId }),
-  output: z.object({ ok: z.boolean() }),
+  input: z.object({ provider: providerId, alias: z.string().optional() }),
+  output: z.object({ ok: z.boolean(), message: z.string() }),
 });
 
 export type ProviderState = z.infer<typeof providerStateSchema>;
+export type AliasState = z.infer<typeof aliasStateSchema>;
+export type Liveness = z.infer<typeof livenessSchema>;

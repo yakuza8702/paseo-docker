@@ -22,18 +22,33 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 
 import type { ConnectorValues } from "../shared/settings";
-import { setCredential, type ProviderId } from "./credentials";
+import {
+  aliasNameOf,
+  clientSecretRefName,
+  refNameOf,
+  refreshRefNameOf,
+  resolveSecret,
+  setSecret,
+  type ProviderId,
+} from "./credentials";
 
 const STATE_TTL_MS = 10 * 60 * 1000;
+
+/** Node exposes AbortSignal.timeout; the ambient DOM type in this project does not. */
+function signalTimeout(ms: number): AbortSignal {
+  return (AbortSignal as unknown as { timeout(milliseconds: number): AbortSignal }).timeout(ms);
+}
 const STATE_CAPACITY = 16;
 
 interface PendingRedirect {
   provider: ProviderId;
+  alias: string;
   state: string;
   verifier: string;
   redirectUri: string;
   clientId: string;
-  clientSecret: string;
+  clientSecretRef: string;
+  epoch: number;
   createdAt: number;
 }
 
@@ -46,6 +61,7 @@ interface PendingDevice {
 }
 
 const pendingRedirects = new Map<string, PendingRedirect>();
+const authEpoch = new Map<ProviderId, number>();
 const pendingDevices = new Map<ProviderId, PendingDevice>();
 const lastResult = new Map<ProviderId, { status: "connected" | "error"; message: string; login: string | null }>();
 
@@ -97,7 +113,7 @@ export async function startGithubDevice(clientId: string, scopes: string): Promi
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/json" },
     body: JSON.stringify({ client_id: clientId, scope: scopes }),
-    signal: AbortSignal.timeout(20_000),
+    signal: signalTimeout(20_000),
   });
   const text = await response.text();
   if (!response.ok) throw new Error(`github device/code ${response.status}: ${text.slice(0, 300)}`);
@@ -130,7 +146,11 @@ export async function startGithubDevice(clientId: string, scopes: string): Promi
   return start;
 }
 
-export async function pollGithubDevice(clientId: string): Promise<{ status: "pending" | "connected" | "error"; message: string; login: string | null }> {
+export async function pollGithubDevice(
+  clientId: string,
+  values: ConnectorValues,
+  alias?: string,
+): Promise<{ status: "pending" | "connected" | "error"; message: string; login: string | null }> {
   const entry = pendingDevices.get("github");
   if (!entry) return { status: "error", message: "No GitHub login is in progress. Press Login again.", login: null };
 
@@ -142,7 +162,7 @@ export async function pollGithubDevice(clientId: string): Promise<{ status: "pen
       device_code: entry.deviceCode,
       grant_type: "urn:ietf:params:oauth:grant-type:device_code",
     }),
-    signal: AbortSignal.timeout(20_000),
+    signal: signalTimeout(20_000),
   });
   const text = await response.text();
   let body: { access_token?: string; refresh_token?: string; scope?: string; error?: string; error_description?: string };
@@ -153,14 +173,18 @@ export async function pollGithubDevice(clientId: string): Promise<{ status: "pen
   }
 
   if (body.access_token) {
+    // Logout may have dropped this flow while the token request was in flight.
+    if (pendingDevices.get("github") !== entry) {
+      return { status: "error", message: "Login was cancelled.", login: null };
+    }
     const login = await fetchGithubLogin(body.access_token);
-    await setCredential("github", {
-      token: body.access_token,
-      refreshToken: body.refresh_token ?? "",
-      login,
-      scopes: body.scope ?? "",
-      obtainedAt: new Date().toISOString(),
-    });
+    if (pendingDevices.get("github") !== entry) {
+      return { status: "error", message: "Login was cancelled.", login: null };
+    }
+    const ref = refNameOf(values, "github", alias);
+    if (ref !== "") await setSecret(ref, body.access_token);
+    const refreshRef = refreshRefNameOf(values, "github", alias);
+    if (body.refresh_token && refreshRef !== "") await setSecret(refreshRef, body.refresh_token);
     pendingDevices.delete("github");
     markResult("github", "connected", `Signed in as ${login || "GitHub"}`, login || null);
     return { status: "connected", message: `Signed in as ${login || "GitHub"}`, login: login || null };
@@ -184,7 +208,7 @@ async function fetchGithubLogin(token: string): Promise<string> {
   try {
     const response = await fetch("https://api.github.com/user", {
       headers: { Accept: "application/vnd.github+json", Authorization: `token ${token}`, "User-Agent": "paseo-connector-plugin" },
-      signal: AbortSignal.timeout(15_000),
+      signal: signalTimeout(15_000),
     });
     if (!response.ok) return "";
     const body = (await response.json()) as { login?: string };
@@ -199,19 +223,20 @@ async function fetchGithubLogin(token: string): Promise<string> {
 export async function fetchAccountName(provider: ProviderId, token: string, values: ConnectorValues): Promise<string> {
   try {
     if (provider === "cloudflare") {
-      const response = await fetch(`${values.cloudflareApiBase.trim() || "https://api.cloudflare.com"}/client/v4/user`, {
+      const cfBase = (values.cloudflare.apiBase || values.cloudflareApiBase).trim().replace(/\/$/, "") || "https://api.cloudflare.com";
+      const response = await fetch(`${cfBase}/client/v4/user`, {
         headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-        signal: AbortSignal.timeout(15_000),
+        signal: signalTimeout(15_000),
       });
       if (!response.ok) return "";
       const body = (await response.json()) as { result?: { email?: string; username?: string } };
       return body.result?.email ?? body.result?.username ?? "";
     }
     if (provider === "gitea") {
-      const base = values.giteaBaseUrl.trim().replace(/\/$/, "");
+      const base = (values.gitea.apiBase || values.giteaBaseUrl).trim().replace(/\/$/, "").replace(/\/api\/v1$/u, "");
       const response = await fetch(`${base}/api/v1/user`, {
         headers: { Authorization: `token ${token}`, Accept: "application/json" },
-        signal: AbortSignal.timeout(15_000),
+        signal: signalTimeout(15_000),
       });
       if (!response.ok) return "";
       const body = (await response.json()) as { login?: string; full_name?: string };
@@ -219,7 +244,7 @@ export async function fetchAccountName(provider: ProviderId, token: string, valu
     }
     const response = await fetch("https://api.github.com/user", {
       headers: { Authorization: `token ${token}`, Accept: "application/vnd.github+json", "User-Agent": "paseo-connector-plugin" },
-      signal: AbortSignal.timeout(15_000),
+      signal: signalTimeout(15_000),
     });
     if (!response.ok) return "";
     const body = (await response.json()) as { login?: string };
@@ -254,11 +279,22 @@ export interface WatchState {
 
 const watches = new Map<ProviderId, WatchState>();
 
+/** Abandon every pending flow for one provider (Logout / a fresh Login press). */
+export function abortProvider(provider: ProviderId): void {
+  authEpoch.set(provider, (authEpoch.get(provider) ?? 0) + 1);
+  watches.delete(provider);
+  pendingDevices.delete(provider);
+  lastResult.delete(provider);
+  for (const [state, entry] of pendingRedirects) {
+    if (entry.provider === provider) pendingRedirects.delete(state);
+  }
+}
+
 export function watchStatus(provider: ProviderId): WatchState | null {
   return watches.get(provider) ?? null;
 }
 
-export async function beginGithubWatch(values: ConnectorValues): Promise<DeviceStart> {
+export async function beginGithubWatch(values: ConnectorValues, alias?: string): Promise<DeviceStart> {
   // A press while a login is already in flight must not mint a second code: the
   // user would approve the one on screen while the watcher polled the new one,
   // and the approval would look like it did nothing.
@@ -267,8 +303,8 @@ export async function beginGithubWatch(values: ConnectorValues): Promise<DeviceS
     return existing.start;
   }
 
-  const clientId = values.githubClientId.trim();
-  const start = await startGithubDevice(clientId, values.githubScopes.trim() || "repo workflow");
+  const clientId = (values.githubDeviceClientId || values.githubClientId).trim();
+  const start = await startGithubDevice(clientId, values.githubRequestedScopes.trim() || values.githubScopes.trim() || "repo workflow");
 
   const watch: WatchState = {
     provider: "github",
@@ -296,7 +332,7 @@ export async function beginGithubWatch(values: ConnectorValues): Promise<DeviceS
       return;
     }
     try {
-      const result = await pollGithubDevice(clientId);
+      const result = await pollGithubDevice(clientId, values, alias);
       if (result.status === "connected") {
         watch.status = "connected";
         watch.message = result.message;
@@ -326,14 +362,19 @@ export async function beginGithubWatch(values: ConnectorValues): Promise<DeviceS
 
 /* -------------------------------------------------- Redirect flow builders */
 
-export function callbackBase(values: ConnectorValues): string {
-  const origin = values.oauthCallbackOrigin.trim().replace(/\/$/, "");
+export function callbackBase(values: ConnectorValues, provider?: ProviderId): string {
+  const specific = provider === "gitea"
+    ? values.giteaCallbackOrigin
+    : provider === "cloudflare"
+      ? values.cloudflareCallbackOrigin
+      : "";
+  const origin = (specific || values.oauthCallbackOrigin).trim().replace(/\/$/, "");
   if (origin.length > 0) return origin;
   return `http://127.0.0.1:${values.oauthPort}`;
 }
 
 export function callbackUrlFor(values: ConnectorValues, provider: ProviderId): string {
-  return `${callbackBase(values)}/oauth/callback/${provider}`;
+  return `${callbackBase(values, provider)}/oauth/callback/${provider}`;
 }
 
 export interface RedirectStart {
@@ -342,9 +383,9 @@ export interface RedirectStart {
 }
 
 export function startCloudflare(values: ConnectorValues, challenge: string, state: string, redirectUri: string): string {
-  const scopes = values.cloudflareScopes.trim();
+  const scopes = (values.cloudflareOAuthScopes || values.cloudflareScopes).trim();
   const query = new URLSearchParams({
-    client_id: values.cloudflareClientId.trim(),
+    client_id: (values.cloudflareOAuthClientId || values.cloudflareClientId).trim(),
     redirect_uri: redirectUri,
     response_type: "code",
     state,
@@ -352,18 +393,20 @@ export function startCloudflare(values: ConnectorValues, challenge: string, stat
     code_challenge_method: "S256",
   });
   if (scopes.length > 0) query.set("scope", scopes);
-  return `https://dash.cloudflare.com/oauth2/auth?${query.toString()}`;
+  const origin = (values.cloudflare.oauthBase || "https://dash.cloudflare.com").trim().replace(/\/$/, "");
+  return `${origin}/oauth2/auth?${query.toString()}`;
 }
 
 export function startGitea(values: ConnectorValues, state: string, redirectUri: string): string {
-  const base = values.giteaBaseUrl.trim().replace(/\/$/, "");
+  const base = (values.gitea.apiBase || values.giteaBaseUrl).trim().replace(/\/$/, "").replace(/\/api\/v1$/u, "");
   const query = new URLSearchParams({
-    client_id: values.giteaClientId.trim(),
+    client_id: (values.giteaOAuthClientId || values.giteaClientId).trim(),
     redirect_uri: redirectUri,
     response_type: "code",
     state,
   });
-  if (values.giteaScopes.trim().length > 0) query.set("scope", values.giteaScopes.trim());
+  const scopes = (values.giteaScopes || "").trim();
+  if (scopes.length > 0) query.set("scope", scopes);
   return `${base}/login/oauth/authorize?${query.toString()}`;
 }
 
@@ -371,23 +414,30 @@ export function beginRedirect(
   values: ConnectorValues,
   provider: ProviderId,
   redirectUri: string,
+  alias?: string,
 ): { authorizeUrl: string } {
   prune();
   const state = randomState();
   const { verifier, challenge } = pkcePair();
-  const clientId = provider === "cloudflare" ? values.cloudflareClientId.trim() : values.giteaClientId.trim();
-  const clientSecret = provider === "gitea" ? values.giteaClientSecret.trim() : "";
+  const clientId = provider === "cloudflare"
+    ? (values.cloudflareOAuthClientId || values.cloudflareClientId).trim()
+    : (values.giteaOAuthClientId || values.giteaClientId).trim();
+  const clientSecretRef = clientSecretRefName(values);
 
   if (clientId.length === 0) throw new Error(`${provider} has no client id configured.`);
-  if (provider === "gitea" && values.giteaBaseUrl.trim().length === 0) throw new Error("gitea needs its base URL.");
+  if (provider === "gitea" && (values.gitea.apiBase || values.giteaBaseUrl).trim().length === 0) throw new Error("gitea needs its base URL.");
 
+  // A new attempt must not be answered by the PREVIOUS attempt's verdict.
+  lastResult.delete(provider);
   pendingRedirects.set(state, {
     provider,
+    alias: aliasNameOf(values, provider, alias),
     state,
     verifier,
     redirectUri,
     clientId,
-    clientSecret,
+    clientSecretRef,
+    epoch: authEpoch.get(provider) ?? 0,
     createdAt: Date.now(),
   });
 
@@ -426,54 +476,61 @@ async function exchange(values: ConnectorValues, entry: PendingRedirect, code: s
         redirect_uri: entry.redirectUri,
         code_verifier: entry.verifier,
       });
-      const response = await fetch("https://dash.cloudflare.com/oauth2/token", {
+      const cfOauthOrigin = (values.cloudflare.oauthBase || "https://dash.cloudflare.com").trim().replace(/\/$/, "");
+      const response = await fetch(`${cfOauthOrigin}/oauth2/token`, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-        body,
-        signal: AbortSignal.timeout(20_000),
+        body: body.toString(),
+        signal: signalTimeout(20_000),
       });
       const text = await response.text();
       if (!response.ok) throw new Error(`cloudflare token ${response.status}: ${text.slice(0, 300)}`);
       const parsed = JSON.parse(text) as { access_token?: string; refresh_token?: string; scope?: string; error_description?: string };
       if (!parsed.access_token) throw new Error(parsed.error_description ?? "Cloudflare returned no access token");
+      if ((authEpoch.get("cloudflare") ?? 0) !== entry.epoch) {
+        return { ok: false, message: "Login was cancelled." };
+      }
       const cfLogin = await fetchAccountName("cloudflare", parsed.access_token, values);
-      await setCredential("cloudflare", {
-        token: parsed.access_token,
-        refreshToken: parsed.refresh_token ?? "",
-        login: cfLogin,
-        scopes: parsed.scope ?? values.cloudflareScopes,
-        obtainedAt: new Date().toISOString(),
-      });
+      const cfRef = refNameOf(values, "cloudflare", entry.alias);
+      if (cfRef !== "") await setSecret(cfRef, parsed.access_token);
+      const cfRefreshRef = refreshRefNameOf(values, "cloudflare", entry.alias);
+      if (parsed.refresh_token && cfRefreshRef !== "") await setSecret(cfRefreshRef, parsed.refresh_token);
       markResult("cloudflare", "connected", cfLogin ? `Connected as ${cfLogin}` : "Cloudflare connected.", cfLogin || null);
       return { ok: true, message: cfLogin ? `Connected as ${cfLogin}` : "Cloudflare connected." };
     }
 
-    const base = values.giteaBaseUrl.trim().replace(/\/$/, "");
+    const base = (values.gitea.apiBase || values.giteaBaseUrl).trim().replace(/\/$/, "").replace(/\/api\/v1$/u, "");
+    const clientSecret = await resolveSecret(entry.clientSecretRef);
+    if (clientSecret === undefined) {
+      throw new Error(
+        `the Gitea client secret reference ${entry.clientSecretRef} does not resolve; store it in DSH and try again`,
+      );
+    }
     const body = new URLSearchParams({
       grant_type: "authorization_code",
       client_id: entry.clientId,
-      client_secret: entry.clientSecret,
+      client_secret: clientSecret,
       code,
       redirect_uri: entry.redirectUri,
     });
     const response = await fetch(`${base}/login/oauth/access_token`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-      body,
-      signal: AbortSignal.timeout(20_000),
+      body: body.toString(),
+      signal: signalTimeout(20_000),
     });
     const text = await response.text();
     if (!response.ok) throw new Error(`gitea token ${response.status}: ${text.slice(0, 300)}`);
     const parsed = JSON.parse(text) as { access_token?: string; refresh_token?: string; error_description?: string };
     if (!parsed.access_token) throw new Error(parsed.error_description ?? "Gitea returned no access token");
+    if ((authEpoch.get("gitea") ?? 0) !== entry.epoch) {
+      return { ok: false, message: "Login was cancelled." };
+    }
     const giteaLogin = await fetchAccountName("gitea", parsed.access_token, values);
-    await setCredential("gitea", {
-      token: parsed.access_token,
-      refreshToken: parsed.refresh_token ?? "",
-      login: giteaLogin,
-      scopes: values.giteaScopes,
-      obtainedAt: new Date().toISOString(),
-    });
+    const giteaRef = refNameOf(values, "gitea", entry.alias);
+    if (giteaRef !== "") await setSecret(giteaRef, parsed.access_token);
+    const giteaRefreshRef = refreshRefNameOf(values, "gitea", entry.alias);
+    if (parsed.refresh_token && giteaRefreshRef !== "") await setSecret(giteaRefreshRef, parsed.refresh_token);
     markResult("gitea", "connected", giteaLogin ? `Connected as ${giteaLogin}` : "Gitea connected.", giteaLogin || null);
     return { ok: true, message: giteaLogin ? `Connected as ${giteaLogin}` : "Gitea connected." };
   } catch (error) {
@@ -515,7 +572,12 @@ export async function ensureCallbackServer(port: number, values: () => Promise<C
       const error = url.searchParams.get("error");
 
       const done = (message: string) => {
-        response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(PAGE.replace("%MESSAGE%", message));
+        const safe = String(message)
+          .replace(/&/gu, "&amp;")
+          .replace(/</gu, "&lt;")
+          .replace(/>/gu, "&gt;")
+          .replace(/"/gu, "&quot;");
+        response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(PAGE.replace("%MESSAGE%", safe));
       };
 
       if (error) {

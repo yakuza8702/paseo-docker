@@ -1,0 +1,42 @@
+{
+  "name": "paseo-ssh",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "paseo-plugin.json",
+    "index.client.tsx",
+    "index.server.ts",
+    "client/",
+    "server/",
+    "shared/",
+    "PARITY.md",
+    "scripts/",
+    "package-lock.json",
+    "NOTICE"
+  ],
+  "dependencies": {
+    "ssh2": "^1.17.0"
+  },
+  "devDependencies": {
+    "@getpaseo/client": "^0.18.2",
+    "@getpaseo/plugin": "0.18.2",
+    "@getpaseo/protocol": "^0.18.2",
+    "@tanstack/react-query": "^5.108.4",
+    "@types/node": "^22.20.0",
+    "@types/react": "^19.2.18",
+    "@types/ssh2": "^1.15.5",
+    "react": "^19.2.3",
+    "react-native": "^0.86.3",
+    "ssh2-sftp-server": "^1.1.2",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12",
+    "zod": "^4.4.3"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "postinstall": "node scripts/patch-ssh2.cjs",
+    "prepare-native": "node scripts/patch-ssh2.cjs",
+    "test": "vitest run --config tests/vitest.config.ts"
+  }
+}
