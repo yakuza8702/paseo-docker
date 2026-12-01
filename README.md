@@ -329,9 +329,10 @@ loading, busy, disabled, resolved, unresolved, expired and error states.
 layer is reported as such instead of pretending it is gone.
 
 Private clone/pull use HTTPS only (HTTP is accepted solely for loopback test
-fixtures), refuse local `url.*.insteadOf`/credential-helper/TLS/redirect
-overrides, disable hooks and submodule recursion, and keep the token in a 0600
-askpass file bound to the selected provider origin. Pull fetches an explicit
+fixtures), refuse local `url.*.insteadOf`, credential-helper, HTTP proxy,
+TLS (`sslCAInfo`/`sslCAPath`/certificate) and redirect overrides, disable hooks
+and submodule recursion, and keep the token in a 0600 askpass file bound to the
+selected provider origin. Pull fetches an explicit
 trusted URL into an operation-specific ref and merges with `--ff-only`; it never
 resets local changes or follows a mismatched `remote.origin`. Push remains
 dry-run first.

@@ -2163,12 +2163,10 @@ async function assertSafeGitConfig(repoPath: string): Promise<void> {
       /^url\..*\.insteadof$/u.test(key) ||
       key === "credential.helper" ||
       /^credential\..*\.helper$/u.test(key) ||
-      /^http\..*\.extraheader$/u.test(key) ||
-      /^http\..*\.sslverify$/u.test(key) ||
-      /^http\..*\.followredirects$/u.test(key)
+      /^http\.(?:.*\.)?(extraheader|sslcainfo|sslcapath|sslcert|sslkey|sslverify|followredirects|proxy|cookiefile|savecookies)$/u.test(key)
     ) {
       throw configError(
-        "this repository's effective Git config contains a URL rewrite, credential helper, extra HTTP header, TLS override or redirect override; remove it before clone/pull/push",
+        "this repository's effective Git config contains a URL rewrite, credential helper, HTTP proxy, TLS/redirect override or extra HTTP header; remove it before clone/pull",
       );
     }
   }

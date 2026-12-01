@@ -269,6 +269,20 @@ test("local URL rewrites, credential helpers and hooks cannot run during pull", 
   );
   await git(checkout, "config", "--unset", "include.path");
 
+  await git(checkout, "config", "http.proxy", "http://127.0.0.1:9");
+  await assert.rejects(
+    () => pull(fx.values, { provider: "github", owner: "owner", repo: "repo", path: "work/repo" }, fx.workspace),
+    /TLS override|effective Git config|redirect override/,
+  );
+  await git(checkout, "config", "--unset", "http.proxy");
+
+  await git(checkout, "config", `http.${fx.server.origin}.sslCAInfo`, included);
+  await assert.rejects(
+    () => pull(fx.values, { provider: "github", owner: "owner", repo: "repo", path: "work/repo" }, fx.workspace),
+    /TLS override|effective Git config/,
+  );
+  await git(checkout, "config", "--unset", `http.${fx.server.origin}.sslCAInfo`);
+
   const marker = path.join(fx.workspace, "hook-ran");
   const hook = path.join(checkout, ".git", "hooks", "post-merge");
   await writeFile(hook, `#!/bin/sh\nprintf yes > ${JSON.stringify(marker)}\n`, { mode: 0o700 });
