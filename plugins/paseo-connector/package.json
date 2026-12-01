@@ -23,7 +23,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test selftest/credentials.test.mjs selftest/parity.test.mjs selftest/callbacks.test.mjs && npm run test:ui",
-    "test:ui": "esbuild client/ConnectorScreen.tsx --bundle --platform=node --format=cjs --outfile=.selftest-build/ConnectorScreen.cjs --external:@getpaseo/plugin --external:@getpaseo/plugin/client --external:@getpaseo/plugin/client/ui --external:react --external:react/jsx-runtime --external:react-native && esbuild server/oauth.ts --bundle --platform=node --format=cjs --outfile=.selftest-build/oauth.cjs --external:@getpaseo/plugin && node --test selftest/ui.test.mjs selftest/oauth.test.mjs"
+    "test": "node --experimental-strip-types --test selftest/credentials.test.mjs selftest/parity.test.mjs selftest/callbacks.test.mjs && npm run test:ui && npm run test:git",
+    "test:ui": "esbuild client/ConnectorScreen.tsx --bundle --platform=node --format=cjs --outfile=.selftest-build/ConnectorScreen.cjs --external:@getpaseo/plugin --external:@getpaseo/plugin/client --external:@getpaseo/plugin/client/ui --external:react --external:react/jsx-runtime --external:react-native && esbuild server/oauth.ts --bundle --platform=node --format=cjs --outfile=.selftest-build/oauth.cjs --external:@getpaseo/plugin && node --test selftest/ui.test.mjs selftest/oauth.test.mjs",
+    "test:git": "esbuild server/operations.ts --bundle --platform=node --format=cjs --outfile=.selftest-build/operations.cjs --external:@getpaseo/plugin && node --test selftest/git-transport.test.mjs"
   }
 }

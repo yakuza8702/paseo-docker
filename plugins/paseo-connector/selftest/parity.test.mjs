@@ -99,3 +99,16 @@ test("connector_push exposes the DSH parameters and safe dry-run default", async
   assert.match(ops, /GIT_ASKPASS/);
   assert.match(ops, /credential\.helper=/);
 });
+
+test("private clone and pull are normal agent tools with provider/alias/repo slots", async () => {
+  const source = await text("index.server.ts");
+  for (const name of ["connector_clone", "connector_pull"]) {
+    const start = source.indexOf(`name: "${name}"`);
+    assert.notEqual(start, -1);
+    const block = source.slice(start, source.indexOf("  });", start));
+    for (const field of ["provider", "alias", "owner", "repo", "path", "ref"]) {
+      assert.match(block, new RegExp(`${field}:`, "u"));
+    }
+    assert.match(source, new RegExp(`"${name}"`, "u"));
+  }
+});

@@ -46,11 +46,13 @@ import {
   CLOUDFLARE_WRITE_ACTIONS,
   READ_ACTIONS,
   WRITE_ACTIONS,
+  clone,
   cloudflare,
   forgetRefreshState,
   giteaBaseUrl,
   listRepos,
   providerStates,
+  pull,
   push,
   putFile,
   readFile,
@@ -81,6 +83,8 @@ const TOOL_NAMES = [
   "connector_file",
   "connector_cloudflare",
   "connector_push",
+  "connector_clone",
+  "connector_pull",
 ];
 
 /**
@@ -90,7 +94,7 @@ const TOOL_NAMES = [
 const CONNECTOR_PROMPT = [
   "Connector (`connector_*`) on GitHub/Gitea/Cloudflare, through credential REFERENCES: an alias names one (`GITHUB_TOKEN`) that is resolved per call. Never ask the user for a credential and never repeat one — no value is returned or derived; `connector_status` prints the reference name only.",
   "`READ ✓` unrestricted; `WRITE ⚠` approval-gated. Slots: provider, alias (default: provider default), owner, repo, action; Cloudflare owner = account id and repo = Pages project.",
-  "`connector_status` first. `connector_file`: read_tree/read_file read, put_file commits. `connector_repo_actions` mixes reads and writes — the action list states which. Cloudflare verbs live only in `connector_cloudflare`.",
+  "`connector_status` first. `connector_file`: read_tree/read_file read, put_file commits. `connector_repo_actions` mixes reads and writes — the action list states which. Cloudflare verbs live only in `connector_cloudflare`. `connector_clone` and `connector_pull` use private HTTPS Git auth for GitHub/Gitea; `connector_push` remains dry-run by default.",
   "A 401 means the token expired or was revoked: the plugin refreshes once through the refresh reference and retries; if that is refused, use Login or store a fresh credential. A plain 403 means the granted scope is insufficient.",
 ].join(" ");
 
@@ -455,6 +459,48 @@ export default function contribute(server: PluginServerContext) {
     },
   });
 
+  const connectorClone = defineAgentTool({
+    name: "connector_clone",
+    title: "Clone a private repository",
+    description:
+      "WRITE ⚠ approval — clone a GitHub or Gitea repository into a new directory inside this agent's workspace. " +
+      "Uses the selected alias's HTTPS token through a host-bound askpass; the token is never in the URL, argv, config or a credential helper.",
+    input: z.object({
+      provider: z.enum(["github", "gitea"]).default("github"),
+      alias: z.string().optional(),
+      owner: z.string().min(1),
+      repo: z.string().min(1),
+      path: z.string().min(1).describe("New workspace-relative directory (parent must exist)."),
+      ref: z.string().optional(),
+    }),
+    async execute(input, context) {
+      const current = await values();
+      const result = await clone(current, input, context.agent.cwd);
+      return { text: summarize(result, current.outputLimit), structuredContent: result };
+    },
+  });
+
+  const connectorPull = defineAgentTool({
+    name: "connector_pull",
+    title: "Fast-forward a private repository",
+    description:
+      "WRITE ⚠ approval — fetch the explicit trusted GitHub/Gitea repository URL and fast-forward the current branch only. " +
+      "Fails rather than creating a merge commit, refuses URL rewrites/credential helpers/hooks, and never resets local changes.",
+    input: z.object({
+      provider: z.enum(["github", "gitea"]).default("github"),
+      alias: z.string().optional(),
+      owner: z.string().min(1),
+      repo: z.string().min(1),
+      path: z.string().min(1).describe("Existing workspace-relative repository directory."),
+      ref: z.string().optional().describe("Remote branch; defaults to the current branch."),
+    }),
+    async execute(input, context) {
+      const current = await values();
+      const result = await pull(current, input, context.agent.cwd);
+      return { text: summarize(result, current.outputLimit), structuredContent: result };
+    },
+  });
+
   const tools = [
     connectorStatus,
     connectorReposList,
@@ -462,6 +508,8 @@ export default function contribute(server: PluginServerContext) {
     connectorFile,
     connectorCloudflare,
     connectorPush,
+    connectorClone,
+    connectorPull,
   ];
 
   server.addHook("agent.open.before", async ({ request }) => ({

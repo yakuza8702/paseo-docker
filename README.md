@@ -315,6 +315,8 @@ insufficient.
 | `connector_repo_actions` | read: `prs`, `issues`, `branches`, `actions_logs`, `commits`, `blame`, `pr_files`, `pr_diff`; write: `comment`, `edit_issue`, `pull_comment`, `create_branch`, `run_dispatch`, `run_cancel`, `run_rerun`, `delete_run`, `delete_branch`, `create_tag`, `set_labels`, `add_assignees`, `issue_create`, `issue_state`, `pr_create`, `pr_merge` |
 | `connector_file` | read: `read_tree`, `read_file`; write: `put_file` |
 | `connector_cloudflare` | read: `zones`, `dns_records`, `waf_rules`, `access_rules`, `zone_settings`, `ddos_overrides`, `analytics`, `security_events`, `botnet_feed`; write: `dns_record_create`, `dns_record_patch`, `dns_record_delete`, `waf_rule_set`, `waf_rule_add`, `waf_rule_patch`, `waf_rule_delete`, `access_rule_create`, `access_rule_patch`, `access_rule_delete`, `zone_setting_edit`, `ddos_override_set` |
+| `connector_clone` | clone a private GitHub/Gitea repo into a new workspace-relative directory using a host-bound HTTPS askpass |
+| `connector_pull` | fetch an explicit trusted repo URL into a per-attempt ref and fast-forward the current branch only (`--ff-only`) |
 | `connector_push` | dry-run by default; pushes a workspace project through a 0600 askpass file, never argv or a remote URL |
 
 Every description still opens with `READ ✓` or `WRITE ⚠`, so a model that reads
@@ -325,6 +327,14 @@ The page shows provider cards, aliases, the reference editor (`Set reference` /
 loading, busy, disabled, resolved, unresolved, expired and error states.
 `Logout` asks for confirmation; a value that still resolves from an environment
 layer is reported as such instead of pretending it is gone.
+
+Private clone/pull use HTTPS only (HTTP is accepted solely for loopback test
+fixtures), refuse local `url.*.insteadOf`/credential-helper/TLS/redirect
+overrides, disable hooks and submodule recursion, and keep the token in a 0600
+askpass file bound to the selected provider origin. Pull fetches an explicit
+trusted URL into an operation-specific ref and merges with `--ff-only`; it never
+resets local changes or follows a mismatched `remote.origin`. Push remains
+dry-run first.
 
 GitHub's device flow needs no callback. The two redirect flows land on a listener
 the plugin starts itself on port **53682** (published in `docker-compose.yml`) and

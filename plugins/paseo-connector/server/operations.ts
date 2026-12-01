@@ -10,7 +10,8 @@
  * `WRITE ⚠` in the tool descriptions.
  */
 import { execFile } from "node:child_process";
-import { mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { lstat, mkdir, mkdtemp, readdir, realpath, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -2019,6 +2020,535 @@ async function createRepo(
     headers: { "Content-Type": "application/json" },
     body,
   }, values);
+}
+
+/* ------------------------------------------------------------- git auth */
+
+const GIT_PATH = process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin";
+
+function minimalGitEnv(home: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return {
+    PATH: GIT_PATH,
+    HOME: home,
+    TMPDIR: home,
+    LANG: "C",
+    LC_ALL: "C",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_SYSTEM: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_TERMINAL_PROMPT: "0",
+    ...extra,
+  };
+}
+
+async function runGitEnv(
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs = 300_000,
+) {
+  try {
+    const result = await execFileAsync("git", args, {
+      cwd,
+      env,
+      timeout: timeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    return { code: 0, stdout: result.stdout, stderr: result.stderr };
+  } catch (error) {
+    const failure = error as { code?: number | string; stdout?: string; stderr?: string; message?: string };
+    return {
+      code: typeof failure.code === "number" ? failure.code : 1,
+      stdout: failure.stdout ?? "",
+      stderr: failure.stderr ?? failure.message ?? "",
+    };
+  }
+}
+
+async function runGitClean(args: string[], cwd: string, timeoutMs = 120_000) {
+  return runGitEnv(args, cwd, minimalGitEnv(tmpdir()), timeoutMs);
+}
+
+interface GitAuth {
+  dir: string;
+  askpass: string;
+  hooks: string;
+  env: NodeJS.ProcessEnv;
+}
+
+/**
+ * Create a one-command askpass credential. The script refuses a prompt for any
+ * origin other than the selected provider's HTTPS origin, so a redirect,
+ * rewritten URL, or unrelated remote cannot obtain the token. The token lives
+ * only in a 0600 file inside the 0700 temp directory.
+ */
+async function createGitAuth(url: string, username: string, token: string): Promise<GitAuth> {
+  const parsed = new URL(url);
+  const origin = parsed.origin;
+  const dir = await mkdtemp(path.join(tmpdir(), "paseo-connector-git-"));
+  try {
+    const secretFile = path.join(dir, "secret");
+    const askpass = path.join(dir, "askpass.sh");
+    const hooks = path.join(dir, "hooks");
+    await mkdir(hooks, { mode: 0o700 });
+    await writeFile(secretFile, token, { mode: 0o600 });
+    await writeFile(
+      askpass,
+      [
+        "#!/bin/sh",
+        'prompt="$1"',
+        '# Extract the URL Git quoted in its prompt; anything else is refused.',
+        'url=$(printf "%s" "$prompt" | sed -n "s/.*\x27\\(https\\{0,1\\}:\\/\\/[^\x27]*\\)\x27.*/\\1/p")',
+        '[ -n "$url" ] || exit 1',
+        'scheme=${url%%://*}',
+        'rest=${url#*://}',
+        'authority=${rest%%/*}',
+        'authority=${authority##*@}',
+        'origin="$scheme://$authority"',
+        '[ "$origin" = "$CONNECTOR_GIT_ORIGIN" ] || exit 1',
+        'case "$prompt" in',
+        '  *sername*) printf "%s\\n" "$CONNECTOR_GIT_USERNAME" ;;',
+        '  *) cat "$(dirname "$0")/secret" ;;',
+        "esac",
+        "",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+    return {
+      dir,
+      askpass,
+      hooks,
+      env: minimalGitEnv(dir, {
+        GIT_ASKPASS: askpass,
+        GIT_ASKPASS_REQUIRE: "force",
+        CONNECTOR_GIT_ORIGIN: origin,
+        CONNECTOR_GIT_USERNAME: username,
+      }),
+    };
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+async function disposeGitAuth(auth: GitAuth): Promise<void> {
+  await rm(auth.dir, { recursive: true, force: true }).catch(() => undefined);
+}
+
+async function runGitWithAuth(
+  args: string[],
+  cwd: string,
+  auth: GitAuth,
+  timeoutMs = 300_000,
+) {
+  return runGitEnv(args, cwd, auth.env, timeoutMs);
+}
+
+/**
+ * Reject local settings that could rewrite an explicit HTTPS URL or persist /
+ * inject credentials. Global and system config are disabled for every Git
+ * command in this module; only the repository's own config remains.
+ */
+async function assertSafeGitConfig(repoPath: string): Promise<void> {
+  // Effective config includes include/includeIf files and worktree config, which
+  // Git will also read during fetch. Global/system are disabled by the env; an
+  // unreadable effective config is a refusal, not a "no rules found" pass.
+  const listed = await runGitClean(["-C", repoPath, "config", "--list"], repoPath);
+  if (listed.code !== 0) {
+    throw configError("the repository's effective Git config could not be read; refusing to authenticate");
+  }
+  for (const line of listed.stdout.split("\n")) {
+    const key = line.split("=", 1)[0]?.trim().toLowerCase() ?? "";
+    if (key === "") continue;
+    if (
+      /^url\..*\.insteadof$/u.test(key) ||
+      key === "credential.helper" ||
+      /^credential\..*\.helper$/u.test(key) ||
+      /^http\..*\.extraheader$/u.test(key) ||
+      /^http\..*\.sslverify$/u.test(key) ||
+      /^http\..*\.followredirects$/u.test(key)
+    ) {
+      throw configError(
+        "this repository's effective Git config contains a URL rewrite, credential helper, extra HTTP header, TLS override or redirect override; remove it before clone/pull/push",
+      );
+    }
+  }
+}
+
+function assertGitTransport(url: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw configError("repository URL is not a valid URL");
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw configError("repository URL must not contain credentials");
+  }
+  const loopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "::1";
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) {
+    throw configError("Git authentication requires HTTPS (HTTP is allowed only for loopback fixtures)");
+  }
+  return parsed;
+}
+
+function repositoryUrl(
+  values: ConnectorValues,
+  provider: ProviderId,
+  owner: string,
+  repo: string,
+): string {
+  const base = provider === "gitea"
+    ? giteaBaseUrl(values)
+    : webOriginOf(effectiveApiBase(values, "github"));
+  if (base === "") throw configError(`${provider} has no configured Git origin`);
+  const url = `${base.replace(/\/+$/u, "")}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}.git`;
+  assertGitTransport(url);
+  return url;
+}
+
+function safeRef(value: string | undefined, fallback?: string): string {
+  const ref = (value ?? fallback ?? "").trim();
+  if (
+    ref === "" ||
+    !REF_PATTERN.test(ref) ||
+    ref.startsWith("-") ||
+    ref.includes("..") ||
+    ref.includes("//") ||
+    ref.endsWith("/") ||
+    ref.endsWith(".lock")
+  ) {
+    throw configError("ref must be a normal branch/tag name");
+  }
+  return ref;
+}
+
+async function ensureLiveGitProvider(
+  values: ConnectorValues,
+  provider: ProviderId,
+  alias: string | undefined,
+  projectRoot: string,
+): Promise<ResolvedProvider> {
+  const resolved = await resolveProvider(values, provider, alias, projectRoot);
+  const liveness = await probeToken(values, provider, alias, projectRoot);
+  if (liveness.state === "expired") {
+    const renewed = await refreshAccessToken(values, resolved, projectRoot);
+    if (renewed === undefined) {
+      const error = new Error(
+        `${provider} token expired/invalid and could not be renewed; store a fresh credential or use Login on the Connector page. No Git operation was attempted.`,
+      ) as Error & { code?: string };
+      error.code = "CONNECTOR_TOKEN_DEAD";
+      throw error;
+    }
+    // The memoized refresh returns the token explicitly; a concurrent waiter's
+    // ResolvedProvider may not have been the object mutated by the initiator.
+    resolved.token = renewed;
+    // Re-read the identity with the renewed token where the provider exposes
+    // one; otherwise use a non-empty basic-auth username below.
+    const refreshed = await probeToken(values, provider, alias, projectRoot);
+    if (typeof refreshed.login === "string" && refreshed.login !== "") resolved.login = refreshed.login;
+  }
+  resolved.login =
+    (typeof liveness.login === "string" && liveness.login !== "" ? liveness.login : "") ||
+    (typeof resolved.login === "string" && resolved.login !== "" ? resolved.login : "") ||
+    (provider === "gitea" ? "oauth2" : "x-access-token");
+  return resolved;
+}
+
+/**
+ * Validate a new workspace-relative clone destination WITHOUT reserving it.
+ * Existing ancestors are realpath-checked; the parent must already exist so no
+ * symlinked directory can be created outside the workspace.
+ */
+async function planCloneDestination(root: string, candidate: string): Promise<{ destination: string; parent: string }> {
+  const base = path.resolve(root);
+  const target = path.resolve(base, candidate || "");
+  if (target === base || !target.startsWith(`${base}${path.sep}`)) {
+    throw configError("the clone destination must be a new directory inside this agent's working directory");
+  }
+  const realBase = await realpath(base).catch(() => {
+    throw configError("the agent working directory does not exist");
+  });
+  const parent = path.dirname(target);
+  let realParent: string;
+  try {
+    realParent = await realpath(parent);
+  } catch {
+    throw configError("the clone destination's parent directory must already exist");
+  }
+  if (realParent !== realBase && !realParent.startsWith(`${realBase}${path.sep}`)) {
+    throw configError("the clone destination must stay inside this agent's working directory");
+  }
+  try {
+    await lstat(target);
+    throw configError("the clone destination already exists");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return { destination: path.join(realParent, path.basename(target)), parent: realParent };
+}
+
+/**
+ * Atomically reserve the empty destination immediately before Git runs. Git
+ * clones into the reserved directory; on failure only an empty directory is
+ * removed, so a concurrent creator can never lose its data to this call.
+ */
+async function reserveCloneDestination(plan: { destination: string; parent: string }): Promise<void> {
+  try {
+    await mkdir(plan.destination);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw configError("the clone destination already exists");
+    }
+    throw error;
+  }
+}
+
+async function releaseEmptyCloneDestination(destination: string): Promise<void> {
+  try {
+    const entries = await readdir(destination);
+    if (entries.length === 0) await rmdir(destination);
+  } catch {
+    // The clone failed after writing files, or Git already cleaned it up.
+  }
+}
+
+interface GitOpResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+function gitOutput(result: GitOpResult, token: string, limit: number): string {
+  return redact(`${result.stdout}${result.stderr === "" ? "" : `\n${result.stderr}`}`, token).slice(0, limit);
+}
+
+export interface CloneInput {
+  provider: ProviderId;
+  alias?: string;
+  owner: string;
+  repo: string;
+  path: string;
+  ref?: string;
+}
+
+export interface PullInput {
+  provider: ProviderId;
+  alias?: string;
+  owner: string;
+  repo: string;
+  path: string;
+  ref?: string;
+}
+
+function requireGitProvider(value: ProviderId): ProviderId {
+  if (value !== "github" && value !== "gitea") {
+    throw configError(`private clone/pull supports GitHub and Gitea, not ${value}`);
+  }
+  return value;
+}
+
+function repoPart(value: string, label: string): string {
+  const text = requirePart(value, label);
+  if (!/^[A-Za-z0-9_.-]+$/u.test(text)) {
+    throw configError(`${label} may contain only letters, digits, dot, underscore or dash`);
+  }
+  return text;
+}
+
+/**
+ * Authenticated clone into a NEW workspace-relative directory. The token is
+ * supplied only through the host-bound askpass helper; the remote URL contains
+ * no credentials and no credential helper can persist them.
+ */
+export async function clone(
+  values: ConnectorValues,
+  input: CloneInput,
+  workspaceRoot: string,
+): Promise<unknown> {
+  const provider = requireGitProvider(input.provider);
+  const owner = repoPart(input.owner, "owner");
+  const repo = repoPart(input.repo, "repo");
+  const url = repositoryUrl(values, provider, owner, repo);
+  const ref = input.ref === undefined || input.ref.trim() === "" ? undefined : safeRef(input.ref);
+  const plan = await planCloneDestination(workspaceRoot, input.path);
+  // Resolve/refresh and prepare credentials BEFORE reserving a directory, so a
+  // typo, missing token or failed auth cannot leave a blocking empty path.
+  const resolved = await ensureLiveGitProvider(values, provider, input.alias, workspaceRoot);
+  const auth = await createGitAuth(url, resolved.login, resolved.token);
+  let reserved = false;
+  try {
+    await reserveCloneDestination(plan);
+    reserved = true;
+    const args = [
+      "-c",
+      "credential.helper=",
+      "-c",
+      "http.followRedirects=false",
+      "-c",
+      `core.hooksPath=${auth.hooks}`,
+      "-c",
+      "submodule.recurse=false",
+    ];
+    if (provider === "gitea" && values.gitea.allowSelfSigned) args.push("-c", "http.sslVerify=false");
+    args.push("clone", "--no-recurse-submodules");
+    if (ref !== undefined) args.push("--branch", ref);
+    args.push("--", url, plan.destination);
+    const cloned = await runGitWithAuth(args, plan.parent, auth);
+    if (cloned.code !== 0) {
+      throw configError(`git clone failed: ${gitOutput(cloned, resolved.token, values.outputLimit)}`);
+    }
+    const head = (await runGitClean(["-C", plan.destination, "rev-parse", "--short", "HEAD"], plan.destination)).stdout.trim();
+    return {
+      ok: true,
+      provider,
+      alias: resolved.alias,
+      owner,
+      repo,
+      path: plan.destination,
+      ref: ref ?? "(default branch)",
+      head,
+      summary: `Cloned ${owner}/${repo} into ${plan.destination}`,
+      output: gitOutput(cloned, resolved.token, values.outputLimit),
+    };
+  } finally {
+    if (reserved) {
+      const head = await runGitClean(["-C", plan.destination, "rev-parse", "HEAD"], plan.destination);
+      if (head.code !== 0) await releaseEmptyCloneDestination(plan.destination);
+    }
+    await disposeGitAuth(auth);
+  }
+}
+
+/**
+ * Fetch an explicit trusted URL and fast-forward the current branch only.
+ * Local URL rewrites/credential helpers are refused before the token is used.
+ */
+function canonicalRemote(value: string): string | null {
+  const text = value.trim();
+  if (text === "") return null;
+  let parsed: URL;
+  try {
+    if (/^[A-Za-z0-9_.-]+@[^:]+:.+/u.test(text)) {
+      const host = text.slice(0, text.indexOf(":")).split("@").pop() ?? "";
+      const repoPath = text.slice(text.indexOf(":") + 1);
+      parsed = new URL(`https://${host}/${repoPath}`);
+    } else {
+      parsed = new URL(text);
+    }
+  } catch {
+    return null;
+  }
+  const pathname = parsed.pathname.replace(/\/+$/u, "").replace(/\.git$/u, "");
+  return `${parsed.protocol.replace(/:$/u, "").toLowerCase()}://${parsed.host.toLowerCase()}${pathname}`;
+}
+
+async function assertOriginMatches(repoPath: string, expected: string): Promise<void> {
+  const result = await runGitClean(["-C", repoPath, "config", "--get", "remote.origin.url"], repoPath);
+  if (result.code !== 0) return; // no origin: the explicit URL is the authority
+  const actual = canonicalRemote(result.stdout);
+  const wanted = canonicalRemote(expected);
+  if (actual === null || wanted === null || actual !== wanted) {
+    throw configError("remote.origin does not match the requested repository; refusing to pull");
+  }
+}
+
+/**
+ * Fetch an explicit trusted URL into a per-attempt ref and fast-forward the
+ * current branch only. Local URL rewrites/credential helpers/hooks are refused
+ * or disabled before the token is used; merge never sees the token.
+ */
+export async function pull(
+  values: ConnectorValues,
+  input: PullInput,
+  workspaceRoot: string,
+): Promise<unknown> {
+  const provider = requireGitProvider(input.provider);
+  const owner = repoPart(input.owner, "owner");
+  const repo = repoPart(input.repo, "repo");
+  const repoPath = await resolveProjectPath(workspaceRoot, input.path);
+  await assertSafeGitConfig(repoPath);
+
+  const inside = await runGitClean(["-C", repoPath, "rev-parse", "--is-inside-work-tree"], repoPath);
+  if (inside.code !== 0) throw configError("the pull path is not a git working tree");
+  const topRun = await runGitClean(["-C", repoPath, "rev-parse", "--show-toplevel"], repoPath);
+  if (topRun.code !== 0) throw configError("the pull path has no Git worktree root");
+  const realWorkspace = await realpath(workspaceRoot);
+  const realTop = await realpath(topRun.stdout.trim());
+  if (realTop !== realWorkspace && !realTop.startsWith(`${realWorkspace}${path.sep}`)) {
+    throw configError("the repository worktree root is outside this agent's working directory");
+  }
+  const branchRun = await runGitClean(["-C", repoPath, "symbolic-ref", "--short", "-q", "HEAD"], repoPath);
+  if (branchRun.code !== 0 || branchRun.stdout.trim() === "") {
+    throw configError("checkout a branch before pulling; detached HEAD is not fast-forwarded");
+  }
+  const branch = branchRun.stdout.trim();
+  const ref = safeRef(input.ref, branch);
+  const before = (await runGitClean(["-C", repoPath, "rev-parse", "HEAD"], repoPath)).stdout.trim();
+  const url = repositoryUrl(values, provider, owner, repo);
+  await assertOriginMatches(repoPath, url);
+  const resolved = await ensureLiveGitProvider(values, provider, input.alias, workspaceRoot);
+  const attemptRef = `refs/paseo-connector/pull/${randomBytes(8).toString("hex")}`;
+
+  const auth = await createGitAuth(url, resolved.login, resolved.token);
+  let fetched;
+  try {
+    const args = [
+      "-C",
+      repoPath,
+      "-c",
+      "credential.helper=",
+      "-c",
+      "http.followRedirects=false",
+      "-c",
+      `core.hooksPath=${auth.hooks}`,
+      "-c",
+      "submodule.recurse=false",
+    ];
+    if (provider === "gitea" && values.gitea.allowSelfSigned) args.push("-c", "http.sslVerify=false");
+    args.push("fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", url, `refs/heads/${ref}:${attemptRef}`);
+    fetched = await runGitWithAuth(args, repoPath, auth);
+  } finally {
+    await disposeGitAuth(auth);
+  }
+  if (fetched.code !== 0) {
+    await runGitClean(["-C", repoPath, "-c", "core.hooksPath=/dev/null", "update-ref", "-d", attemptRef], repoPath);
+    throw configError(`git fetch failed: ${gitOutput(fetched, resolved.token, values.outputLimit)}`);
+  }
+
+  try {
+    const current = await runGitClean(["-C", repoPath, "symbolic-ref", "--short", "-q", "HEAD"], repoPath);
+    if (current.code !== 0 || current.stdout.trim() !== branch) {
+      throw configError("the checked-out branch changed during the pull; no merge was performed");
+    }
+    await assertSafeGitConfig(repoPath);
+    const merged = await runGitClean(
+      ["-C", repoPath, "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false", "merge", "--ff-only", "--no-edit", attemptRef],
+      repoPath,
+    );
+    if (merged.code !== 0) {
+      throw configError(
+        `fast-forward pull refused; the branch was not changed: ${gitOutput(merged, resolved.token, values.outputLimit)}`,
+      );
+    }
+    const after = (await runGitClean(["-C", repoPath, "rev-parse", "HEAD"], repoPath)).stdout.trim();
+    return {
+      ok: true,
+      provider,
+      alias: resolved.alias,
+      owner,
+      repo,
+      path: repoPath,
+      branch,
+      ref,
+      before,
+      after,
+      moved: before !== after,
+      summary: before === after ? `${branch} is already up to date` : `Fast-forwarded ${branch} ${before.slice(0, 12)} → ${after.slice(0, 12)}`,
+      output: gitOutput({ ...merged, stdout: `${fetched.stdout}${merged.stdout}`, stderr: `${fetched.stderr}${merged.stderr}` }, resolved.token, values.outputLimit),
+    };
+  } finally {
+    await runGitClean(["-C", repoPath, "-c", "core.hooksPath=/dev/null", "update-ref", "-d", attemptRef], repoPath);
+  }
 }
 
 /**
