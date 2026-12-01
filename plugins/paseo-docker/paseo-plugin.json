@@ -1,0 +1,23 @@
+{
+  "id": "paseo-docker",
+  "name": "Docker",
+  "description": "Containers, images, compose projects, networks and volumes on the local machine and on SSH targets, read-only by default, with matching agent tools.",
+  "requirements": {
+    "paseo": ">=0.18.2"
+  },
+  "media": [],
+  "build": [
+    [
+      "npm",
+      "ci",
+      "--omit=dev",
+      "--omit=optional",
+      "--no-audit",
+      "--no-fund"
+    ],
+    [
+      "node",
+      "scripts/patch-ssh2.cjs"
+    ]
+  ]
+}

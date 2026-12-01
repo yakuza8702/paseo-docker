@@ -1,0 +1,43 @@
+{
+  "name": "paseo-docker",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "LICENSE",
+    "paseo-plugin.json",
+    "index.client.tsx",
+    "index.server.ts",
+    "client/",
+    "server/",
+    "shared/",
+    "scripts/",
+    "package-lock.json",
+    "PARITY.md",
+    "README.md",
+    "NOTICE"
+  ],
+  "dependencies": {
+    "ssh2": "^1.17.0"
+  },
+  "devDependencies": {
+    "@getpaseo/client": "^0.18.2",
+    "@getpaseo/plugin": "0.18.2",
+    "@getpaseo/protocol": "^0.18.2",
+    "@tanstack/react-query": "^5.108.4",
+    "@types/node": "^22.20.0",
+    "@types/react": "^19.2.18",
+    "@types/ssh2": "^1.15.6",
+    "react": "^19.2.3",
+    "react-native": "^0.86.3",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  },
+  "scripts": {
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
+    "postinstall": "node scripts/patch-ssh2.cjs",
+    "prepare-native": "node scripts/patch-ssh2.cjs",
+    "test": "node scripts/check-english.mjs && node node_modules/typescript/bin/tsc --noEmit"
+  },
+  "license": "Apache-2.0"
+}

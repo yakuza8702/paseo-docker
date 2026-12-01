@@ -1,0 +1,9 @@
+paseo-docker
+Copyright 2026 the Paseo plugin port authors
+
+This plugin is a port of @hyzyn/dsh-docker 0.13.2, Copyright the
+dsh-plugin-kit authors, licensed under the Apache License 2.0.
+
+The Docker CLI wrapper, output parsers and SSH exec pool are derived from
+that package's lib/docker.js and lib/ssh-exec.js. ssh2 is used under its
+MIT license.
