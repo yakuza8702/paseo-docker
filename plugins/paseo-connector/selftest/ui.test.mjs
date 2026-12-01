@@ -375,6 +375,12 @@ test("a saved callback origin overrides the tab origin and selected path is auth
   await openAltLogin(root);
 
   assert.match(textOf(root), /https:\/\/paseo\.example\.com\/api\/connector\/oauth\/gitea\/callback/);
+  const useTab = pressables(root).find((node) => node.props.accessibilityLabel === "Use this tab");
+  assert.ok(useTab, "a differing tab origin offers an explicit clear");
+  await act(async () => {
+    useTab.props.onPress();
+  });
+  assert.equal(settingsSaveCalls.at(-1)?.giteaCallbackOrigin, "");
   const panelLogin = pressables(root).filter((node) => node.props.accessibilityLabel === "Login");
   await act(async () => {
     panelLogin[0].props.onPress();
