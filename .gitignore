@@ -1,0 +1,9 @@
+# Runtime state — never committed.
+paseo-home/
+workspace/
+
+# Build/tooling noise
+node_modules/
+**/node_modules/
+*.log
+.DS_Store

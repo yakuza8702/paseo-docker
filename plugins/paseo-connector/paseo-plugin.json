@@ -1,0 +1,7 @@
+{
+  "id": "paseo-connector",
+  "name": "Connector",
+  "description": "GitHub/Cloudflare/Gitea connector: gives agents connector_* tools and a status page.",
+  "requirements": { "paseo": ">=0.18.2" },
+  "media": []
+}

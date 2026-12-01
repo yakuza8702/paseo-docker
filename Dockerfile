@@ -1,0 +1,331 @@
+# Paseo daemon + agent CLIs.
+#
+# Child image of the official Paseo image: it adds the agent CLIs that the base
+# image does not ship. Everything Paseo itself needs (tini, the supervisor,
+# Node 22) is inherited untouched.
+FROM ghcr.io/getpaseo/paseo:latest
+
+# The base image starts as root and its entrypoint drops to `paseo` via gosu.
+# Build steps need root as well (apt, /usr/local, /opt).
+USER root
+
+# ---------------------------------------------------------------------------
+# System packages
+# ---------------------------------------------------------------------------
+# make/g++ exist for CLIs whose installer pulls native addons; xz-utils is for
+# the Node 24 tarball, unzip for platform-tools.
+RUN set -eu; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      git \
+      unzip \
+      xz-utils \
+      jq \
+      socat \
+      procps \
+      ripgrep \
+      less \
+      openssh-client \
+      python3 \
+      make \
+      g++ \
+      bash-completion; \
+    rm -rf /var/lib/apt/lists/*
+
+# ---------------------------------------------------------------------------
+# GitHub CLI (gh)
+# ---------------------------------------------------------------------------
+# Paseo's GitHub features shell out to `gh`; without it the UI reports
+# "GitHub CLI (gh) is not installed or not in PATH". Installed from GitHub's
+# own apt repository so `apt-get upgrade` keeps it current.
+RUN set -eu; \
+    mkdir -p -m 755 /etc/apt/keyrings; \
+    curl -fsSL --retry 3 https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+      -o /etc/apt/keyrings/githubcli-archive-keyring.gpg; \
+    chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg; \
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+      > /etc/apt/sources.list.d/github-cli.list; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gh; \
+    rm -rf /var/lib/apt/lists/*; \
+    gh --version
+
+# ---------------------------------------------------------------------------
+# Node 24 (for DSH only)
+# ---------------------------------------------------------------------------
+# The daemon must keep running on the image's Node 22, so Node 24 lives in
+# /opt/node24 and is deliberately NOT added to PATH. Only the dsh wrapper
+# points at it.
+RUN set -eu; \
+    curl -fsSL --retry 3 -o /tmp/node24.tar.xz \
+      https://nodejs.org/dist/v24.11.1/node-v24.11.1-linux-x64.tar.xz; \
+    mkdir -p /opt/node24; \
+    tar -xJf /tmp/node24.tar.xz -C /opt/node24 --strip-components=1; \
+    rm -f /tmp/node24.tar.xz; \
+    chmod -R a+rX /opt/node24; \
+    /opt/node24/bin/node --version; \
+    /opt/node24/bin/npm --version
+
+# ---------------------------------------------------------------------------
+# Android platform-tools (adb / fastboot)
+# ---------------------------------------------------------------------------
+RUN set -eu; \
+    curl -fsSL --retry 3 -o /tmp/platform-tools.zip \
+      https://dl.google.com/android/repository/platform-tools-latest-linux.zip; \
+    mkdir -p /opt/android-platform-tools; \
+    unzip -q /tmp/platform-tools.zip -d /opt/android-platform-tools; \
+    rm -f /tmp/platform-tools.zip; \
+    chmod -R a+rX /opt/android-platform-tools; \
+    ln -sf /opt/android-platform-tools/platform-tools/adb /usr/local/bin/adb; \
+    ln -sf /opt/android-platform-tools/platform-tools/fastboot /usr/local/bin/fastboot; \
+    adb version
+
+# ---------------------------------------------------------------------------
+# Agent CLIs from npm
+# ---------------------------------------------------------------------------
+# Each package is installed on its own with one retry, so a flaky registry hit
+# on an optional CLI cannot fail the whole build; the verification step at the
+# end is the only hard gate.
+RUN set -eu; \
+    export HOME=/root; \
+    export NPM_CONFIG_CACHE=/root/.npm; \
+    install_npm_cli() { \
+      _name="$1"; _pkg="$2"; _try=1; \
+      while [ "${_try}" -le 2 ]; do \
+        if npm install -g "${_pkg}"; then \
+          echo "OK: installed ${_name} (${_pkg})"; \
+          return 0; \
+        fi; \
+        echo "WARN: npm install ${_pkg} failed (attempt ${_try}/2)"; \
+        _try=$((_try + 1)); \
+        sleep 3; \
+      done; \
+      echo "WARN: giving up on ${_name} (${_pkg}); verification decides if it is required"; \
+      return 0; \
+    }; \
+    install_npm_cli claude         @anthropic-ai/claude-code; \
+    install_npm_cli codex          @openai/codex; \
+    install_npm_cli copilot        @github/copilot; \
+    install_npm_cli opencode       @opencode/cli; \
+    install_npm_cli cline          cline; \
+    install_npm_cli codebuddy      @tencent-ai/codebuddy-code; \
+    install_npm_cli glm-acp-agent  glm-acp-agent; \
+    install_npm_cli grok           @xai-official/grok; \
+    install_npm_cli kilo           @kilocode/cli; \
+    install_npm_cli mcode          @minimax-ai/code; \
+    install_npm_cli qwen           @qwen-code/qwen-code; \
+    install_npm_cli freebuff       freebuff
+
+# ---------------------------------------------------------------------------
+# Agent CLIs from curl installers
+# ---------------------------------------------------------------------------
+# HOME is redirected to /opt/agent-home on purpose: these installers drop
+# binaries into $HOME/.local/bin, and /home/paseo is a volume at runtime, so the
+# binaries would disappear behind the mount.
+RUN set -eu; \
+    export HOME=/opt/agent-home; \
+    mkdir -p "${HOME}"; \
+    curl_install() { \
+      _name="$1"; _cmd="$2"; _try=1; \
+      while [ "${_try}" -le 2 ]; do \
+        if bash -c "${_cmd}"; then \
+          echo "OK: installed ${_name}"; \
+          return 0; \
+        fi; \
+        echo "WARN: installer for ${_name} failed (attempt ${_try}/2)"; \
+        _try=$((_try + 1)); \
+        sleep 3; \
+      done; \
+      echo "WARN: =========================================================="; \
+      echo "WARN: ${_name} could NOT be installed; the build continues."; \
+      echo "WARN: add it later with: paseo-cli-update <npm-package>"; \
+      echo "WARN: =========================================================="; \
+      return 0; \
+    }; \
+    curl_install agy      'curl -fsSL https://antigravity.google/cli/install.sh | bash'; \
+    curl_install cursor   'curl https://cursor.com/install -fsS | bash'; \
+    curl_install devin    'curl -fsSL https://cli.devin.ai/install.sh | bash || npm install -g devin'; \
+    curl_install qoder    'curl -fsSL https://qoder.com/install | bash || npm install -g @qoder-ai/qodercli'; \
+    curl_install kiro-cli 'curl -fsSL https://cli.kiro.dev/install | bash'; \
+    # The npm fallback for Qoder ships its binary as `qodercli`; expose the
+    # documented `qoder` name as well when the native installer did not win.
+    if [ -x /opt/agent-home/.local/bin/qodercli ] && [ ! -e /opt/agent-home/.local/bin/qoder ]; then \
+      ln -sf /opt/agent-home/.local/bin/qodercli /opt/agent-home/.local/bin/qoder; \
+    fi; \
+    chmod -R a+rX /opt/agent-home
+
+# ---------------------------------------------------------------------------
+# DSH (DeepSeek Harness) + runtime-install helper
+# ---------------------------------------------------------------------------
+# DSH needs Node >= 24.9, which the daemon image does not have. The wrapper is
+# the only thing that reaches around PATH into /opt/node24.
+#
+# The version is pinned on purpose: @deepseek-ai/dsh publishes prereleases only
+# and its `latest` tag points at a -rc build, so npm resolves the implicit "*"
+# range against stable versions only and fails with ETARGET. Installing an
+# explicit version sidesteps that entirely.
+ARG DSH_VERSION=0.2.2-rc.5
+# /opt/node24/bin/npm is a script whose shebang is `#!/usr/bin/env node`, so on
+# this image it would run under the daemon's Node 22 and resolve its global
+# prefix to /usr/local (verified: `npm root -g` printed /usr/local). Both the
+# interpreter and the prefix are therefore pinned explicitly.
+ENV DSH_NPM_NODE=/opt/node24/bin/node
+RUN set -eu; \
+    export HOME=/root; \
+    export NPM_CONFIG_CACHE=/root/.npm; \
+    NPM_CLI=/opt/node24/lib/node_modules/npm/bin/npm-cli.js; \
+    test -f "${NPM_CLI}"; \
+    echo "node24: $(${DSH_NPM_NODE} --version)"; \
+    echo "node24 global root: $(npm_config_prefix=/opt/node24 ${DSH_NPM_NODE} "${NPM_CLI}" root -g)"; \
+    if ! npm_config_prefix=/opt/node24 ${DSH_NPM_NODE} "${NPM_CLI}" install -g "@deepseek-ai/dsh@${DSH_VERSION}"; then \
+      echo "WARN: pinned ${DSH_VERSION} failed, retrying with the next tag"; \
+      npm_config_prefix=/opt/node24 ${DSH_NPM_NODE} "${NPM_CLI}" install -g "@deepseek-ai/dsh@next"; \
+    fi; \
+    DSH_ENTRY="/opt/node24/lib/node_modules/@deepseek-ai/dsh/lib/bin.js"; \
+    if [ ! -f "${DSH_ENTRY}" ]; then \
+      echo "FATAL: dsh entry not found at ${DSH_ENTRY}"; \
+      ls -la /opt/node24/lib/node_modules/@deepseek-ai/ || true; \
+      /opt/node24/bin/npm root -g || true; \
+      exit 1; \
+    fi; \
+    /opt/node24/bin/node "${DSH_ENTRY}" --version; \
+    printf '%s\n' \
+      '#!/usr/bin/env bash' \
+      'set -euo pipefail' \
+      '# Paseo keeps running on Node 22; DSH is the only Node 24 consumer.' \
+      'DSH_ENTRY="/opt/node24/lib/node_modules/@deepseek-ai/dsh/lib/bin.js"' \
+      'if [ ! -f "${DSH_ENTRY}" ]; then' \
+      '  echo "dsh: entry point missing at ${DSH_ENTRY}" >&2' \
+      '  exit 1' \
+      'fi' \
+      'exec /opt/node24/bin/node "${DSH_ENTRY}" "$@"' \
+      > /usr/local/bin/dsh; \
+    chmod 755 /usr/local/bin/dsh; \
+    printf '%s\n' \
+      '#!/usr/bin/env bash' \
+      'set -euo pipefail' \
+      '#' \
+      '# Installs an npm CLI into the writable state volume instead of the' \
+      '# read-only-for-uid-1000 image prefix. The prefix is first on PATH, so the' \
+      '# fresh binary shadows the copy baked into the image.' \
+      '#' \
+      'PREFIX_DIR="/home/paseo/.npm-global"' \
+      'if [ "$#" -eq 0 ]; then' \
+      '  printf "usage: paseo-cli-update <npm-package> [<npm-package> ...]\n" >&2' \
+      '  exit 64' \
+      'fi' \
+      'mkdir -p "${PREFIX_DIR}"' \
+      'npm install -g --prefix "${PREFIX_DIR}" "$@"' \
+      'printf "\n" ' \
+      'printf "paseo-cli-update: installed into %s/bin\n" "${PREFIX_DIR}"' \
+      'printf "paseo-cli-update: %s/bin is first on PATH, so the new binaries shadow the image copies.\n" "${PREFIX_DIR}"' \
+      'printf "paseo-cli-update: restart the daemon to pick up new entrypoints: docker compose restart paseo\n"' \
+      > /usr/local/bin/paseo-cli-update; \
+    chmod 755 /usr/local/bin/paseo-cli-update
+
+# ---------------------------------------------------------------------------
+# Runtime environment
+# ---------------------------------------------------------------------------
+# /home/paseo/.npm-global/bin comes first so runtime installs shadow the baked
+# copies. /opt/node24/bin is intentionally absent: `node` must stay Node 22.
+# PASEO_PASSWORD is intentionally absent: no value means no authentication.
+ENV PATH="/home/paseo/.npm-global/bin:/opt/agent-home/.local/bin:/home/paseo/.local/bin:/opt/android-platform-tools/platform-tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    SHELL="/bin/bash" \
+    NPM_CONFIG_CACHE="/home/paseo/.npm/_cacache" \
+    PASEO_RELAY_ENABLED="false" \
+    PASEO_HOSTNAMES="true" \
+    PASEO_DICTATION_ENABLED="false" \
+    PASEO_LISTEN="0.0.0.0:6767" \
+    PASEO_WEB_UI_ENABLED="true" \
+    PASEO_PLUGIN_BOOTSTRAP="1" \
+    PASEO_PLUGINS="liuxing7954/dsh-paseo ajma/adb /opt/paseo-plugins/paseo-connector"
+
+# Pre-create the state tree. A bind mount hides it, but an anonymous volume is
+# initialised from these directories, and their ownership is what keeps the
+# base entrypoint's `mkdir -p` from aborting on a fresh volume.
+RUN set -eu; \
+    mkdir -p \
+      /home/paseo/.paseo \
+      /home/paseo/.paseo/plugins \
+      /home/paseo/.claude \
+      /home/paseo/.codex \
+      /home/paseo/.config \
+      /home/paseo/.local/bin \
+      /home/paseo/.local/share \
+      /home/paseo/.local/state \
+      /home/paseo/.cache \
+      /home/paseo/.npm/_cacache \
+      /home/paseo/.npm-global/bin \
+      /home/paseo/workspace; \
+    chown -R 1000:1000 /home/paseo
+
+# Login shells rebuild PATH from /etc/profile, which drops the directories above
+# /usr/local. Without this, `bash -lc 'cursor-agent ...'` (what agents use to run
+# shell commands) would not find the CLIs installed under /opt/agent-home.
+RUN set -eu; \
+    printf '%s\n' \
+      '# Restore the image PATH: /etc/profile resets it for login shells.' \
+      'export PATH="/home/paseo/.npm-global/bin:/opt/agent-home/.local/bin:/home/paseo/.local/bin:/opt/android-platform-tools/platform-tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"' \
+      > /etc/profile.d/00-paseo-path.sh; \
+    chmod 644 /etc/profile.d/00-paseo-path.sh; \
+    printf '%s\n' \
+      'export PATH="/home/paseo/.npm-global/bin:/opt/agent-home/.local/bin:/home/paseo/.local/bin:/opt/android-platform-tools/platform-tools:$PATH"' \
+      >> /etc/bash.bashrc
+
+COPY entrypoint.sh /usr/local/bin/paseo-entrypoint
+RUN chmod 755 /usr/local/bin/paseo-entrypoint
+
+# ---------------------------------------------------------------------------
+# First-party plugin: the Connector port
+# ---------------------------------------------------------------------------
+# A directory-source plugin. It is installed by the same bootstrap pass that
+# installs the registry plugins, because Paseo compiles a plugin's client bundle
+# from its directory and caches it under the daemon home.
+COPY plugins/paseo-connector /opt/paseo-plugins/paseo-connector
+RUN chmod -R a+rX /opt/paseo-plugins
+
+# ---------------------------------------------------------------------------
+# Verification
+# ---------------------------------------------------------------------------
+# Every expected binary is reported with its resolved path. Only the hard set
+# fails the build; the soft set is informational because those installers are
+# network-flaky by nature.
+RUN set -eu; \
+    echo "node (daemon) : $(command -v node) $(node --version)"; \
+    echo "node24 (dsh)  : /opt/node24/bin/node $(/opt/node24/bin/node --version)"; \
+    missing=0; \
+    for bin in claude codex copilot opencode dsh freebuff adb cline gh; do \
+      path="$(command -v "${bin}" || true)"; \
+      if [ -n "${path}" ]; then \
+        echo "OK      (required) ${bin} -> ${path}"; \
+      else \
+        echo "MISSING (required) ${bin}"; \
+        missing=1; \
+      fi; \
+    done; \
+    for bin in agy agent cursor-agent devin glm-acp-agent grok kilo mcode qwen qoder qodercli kiro-cli codebuddy opencode2 fastboot; do \
+      path="$(command -v "${bin}" || true)"; \
+      if [ -n "${path}" ]; then \
+        echo "OK      (optional) ${bin} -> ${path}"; \
+      else \
+        echo "SKIP    (optional) ${bin} not present"; \
+      fi; \
+    done; \
+    if [ "${missing}" -ne 0 ]; then \
+      echo "FATAL: at least one required agent CLI is missing (see MISSING above)"; \
+      exit 1; \
+    fi; \
+    echo "verification: all required CLIs present"
+
+ENTRYPOINT ["/usr/bin/tini","--","/usr/local/bin/paseo-entrypoint"]
+CMD []
+
+# Paseo defaults new workspaces to ~/workspace, so that is the mounted path.
+WORKDIR /home/paseo/workspace
+EXPOSE 6767
+
+# Last instruction on purpose: the container runs as paseo so directory
+# creation on the volumes never depends on root.
+USER 1000:1000

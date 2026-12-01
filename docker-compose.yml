@@ -1,0 +1,72 @@
+# ---------------------------------------------------------------------------
+# Paseo daemon, PASSWORDLESS, direct connection (no relay).
+#
+# There is no authentication in this stack: every client that can reach port
+# 6767 gets full daemon access, which means shell-level access to the agent
+# CLIs and the credentials stored in ./paseo-home. Bind it to a trusted network
+# only (localhost, a private LAN, a VPN) and never publish it to the internet.
+#
+# To put a password back, uncomment PASEO_PASSWORD below and recreate the
+# container; see README.md.
+# ---------------------------------------------------------------------------
+services:
+  paseo:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: paseo-agents:latest
+    container_name: paseo
+    restart: unless-stopped
+
+    # Run as paseo (the uid/gid baked into the base image). Keeping this here
+    # makes the volume ownership explicit and matches ./run.sh's chown.
+    user: "1000:1000"
+
+    ports:
+      - "6767:6767"
+      # OAuth redirect landing for the Connector plugin (Cloudflare, Gitea).
+      # GitHub's device flow needs no callback port.
+      - "53682:53682"
+
+    volumes:
+      # State, agent credentials, installed plugins, runtime npm prefix.
+      - ./paseo-home:/home/paseo
+      # Code the agents work on. Mounted inside the home volume because Paseo
+      # defaults a new workspace to ~/workspace, i.e. /home/paseo/workspace;
+      # mounting it at /workspace left that path missing and the UI failed with
+      # "Parent directory not found: /home/paseo/workspace".
+      - ./workspace:/home/paseo/workspace
+
+    environment:
+      # Accept any Host header. Safe only because this stack is not published
+      # to untrusted networks; with a reverse proxy, list real hostnames here
+      # instead (comma separated, `true` means "any").
+      PASEO_HOSTNAMES: "true"
+      # No relay: clients connect straight to this daemon.
+      PASEO_RELAY_ENABLED: "false"
+      # REQUIRED BEHIND A REVERSE PROXY. The daemon tells the browser which
+      # endpoint to use by reading the request's Host and protocol. Behind
+      # Pangolin/Caddy/nginx/Traefik the connection arrives as http unless the
+      # proxy is trusted, so the web UI would be told to open ws:// from an
+      # https page — the browser blocks it and you land on /welcome with 1006.
+      # The proxy must send X-Forwarded-Proto: https.
+      PASEO_TRUSTED_PROXIES: "true"
+      # Dictation would download a ~1GB speech model into the state volume.
+      PASEO_DICTATION_ENABLED: "false"
+      # Install the bundled plugins once, after the daemon is healthy.
+      PASEO_PLUGIN_BOOTSTRAP: "1"
+      # PASEO_PASSWORD: "change-me"   # uncomment to re-enable authentication
+
+    # The base image's health probe: /api/health is unauthenticated and 200 when
+    # the daemon is live. Node 22 in the image has a global fetch.
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:6767/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      # A cold start seeds the state volume and may run the plugin bootstrap.
+      start_period: 90s
