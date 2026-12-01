@@ -389,3 +389,20 @@ test("a saved callback origin overrides the tab origin and selected path is auth
   assert.equal(startLoginCalls[0].redirectOrigin, "https://paseo.example.com");
   assert.equal(startLoginCalls[0].callbackStyle, "dsh");
 });
+
+test("a conflicting legacy settings secret is not cleared automatically", async (t) => {
+  reportState = makeReport();
+  reportState.settings.legacyGiteaClientSecretMatchesRef = false;
+  settingsState = { ...settingsState, giteaClientSecret: "different-legacy-secret" };
+  await render(t);
+  assert.equal(settingsSaveCalls.length, 0);
+});
+
+test("an exactly matched legacy settings secret is cleared", async (t) => {
+  reportState = makeReport();
+  reportState.settings.legacyGiteaClientSecretMatchesRef = true;
+  settingsState = { ...settingsState, giteaClientSecret: "matching-legacy-secret" };
+  await render(t);
+  assert.equal(settingsSaveCalls.length, 1);
+  assert.equal(settingsSaveCalls[0].giteaClientSecret, "");
+});
