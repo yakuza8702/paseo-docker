@@ -23,6 +23,14 @@ import { createServer, type Server } from "node:http";
 
 import type { ConnectorValues } from "../shared/settings";
 import {
+  callbackPath,
+  callbackProviderFromPath,
+  connectorCallbackUri,
+  parseCallbackQuery,
+  type CallbackProvider,
+  type CallbackStyle,
+} from "../shared/callbacks";
+import {
   aliasNameOf,
   clientSecretRefName,
   refNameOf,
@@ -362,19 +370,59 @@ export async function beginGithubWatch(values: ConnectorValues, alias?: string):
 
 /* -------------------------------------------------- Redirect flow builders */
 
+export function callbackStyleOf(values: ConnectorValues, provider: ProviderId): CallbackStyle {
+  const selected = provider === "gitea"
+    ? values.giteaCallbackStyle
+    : provider === "cloudflare"
+      ? values.cloudflareCallbackStyle
+      : "";
+  if (selected === "legacy" || selected === "dsh") return selected;
+  // Auto: a listener-only install uses the DSH-compatible path (the listener
+  // answers it); an explicit page origin keeps the legacy path Paseo serves.
+  const origin = provider === "gitea"
+    ? values.giteaCallbackOrigin
+    : provider === "cloudflare"
+      ? values.cloudflareCallbackOrigin
+      : "";
+  return origin.trim() === "" ? "dsh" : "legacy";
+}
+
 export function callbackBase(values: ConnectorValues, provider?: ProviderId): string {
+  // A provider-specific override is authoritative. Clearing it falls back to
+  // the verified listener origin, never to the retired shared override.
   const specific = provider === "gitea"
     ? values.giteaCallbackOrigin
     : provider === "cloudflare"
       ? values.cloudflareCallbackOrigin
       : "";
-  const origin = (specific || values.oauthCallbackOrigin).trim().replace(/\/$/, "");
+  const origin = (specific || "").trim().replace(/\/$/, "");
   if (origin.length > 0) return origin;
   return `http://127.0.0.1:${values.oauthPort}`;
 }
 
 export function callbackUrlFor(values: ConnectorValues, provider: ProviderId): string {
-  return `${callbackBase(values, provider)}/oauth/callback/${provider}`;
+  if (provider === "github") return `${callbackBase(values, provider)}${callbackPath("gitea", "legacy")}`;
+  return `${callbackBase(values, provider)}${callbackPath(provider as CallbackProvider, callbackStyleOf(values, provider))}`;
+}
+
+/**
+ * The exact redirect URI for one attempt. A browser-supplied origin wins for
+ * this attempt only, and the style is fixed at start so the token exchange
+ * repeats the same URI even if settings change meanwhile.
+ */
+export function redirectUriForAttempt(
+  values: ConnectorValues,
+  provider: ProviderId,
+  origin?: string,
+  style?: CallbackStyle,
+): string {
+  const text = typeof origin === "string" ? origin.trim().replace(/\/+$/u, "") : "";
+  if (text === "") return callbackUrlFor(values, provider);
+  if (!/^https?:\/\/[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/u.test(text)) {
+    throw new TypeError("redirect origin must be an origin only, e.g. https://paseo.example.com");
+  }
+  const chosen = style === "legacy" || style === "dsh" ? style : callbackStyleOf(values, provider);
+  return connectorCallbackUri(text, provider as CallbackProvider, chosen);
 }
 
 export interface RedirectStart {
@@ -446,23 +494,31 @@ export function beginRedirect(
   return { authorizeUrl };
 }
 
-/** Single-use state lookup. Removes the entry whatever the outcome. */
-function consumeState(state: string): PendingRedirect | null {
+/**
+ * Single-use state lookup scoped to the provider in the URL. A callback aimed
+ * at the wrong provider must neither authenticate nor consume the real entry.
+ */
+function consumeStateFor(provider: ProviderId, state: string): PendingRedirect | null {
   prune();
   const entry = pendingRedirects.get(state);
-  if (!entry) return null;
+  if (!entry || entry.provider !== provider) return null;
   pendingRedirects.delete(state);
   return entry;
 }
 
-export async function completeRedirect(values: ConnectorValues, provider: ProviderId, code: string): Promise<{ ok: boolean; message: string }> {
-  // Find the most recent pending entry for this provider (paste-code path has no state).
-  let entry: PendingRedirect | null = null;
-  for (const candidate of pendingRedirects.values()) {
-    if (candidate.provider === provider) entry = candidate;
+export async function completeRedirect(
+  values: ConnectorValues,
+  provider: ProviderId,
+  code: string,
+  state: string,
+): Promise<{ ok: boolean; message: string }> {
+  if (state.trim() === "") {
+    return { ok: false, message: "The callback state is missing. Start the login again." };
   }
-  if (!entry) return { ok: false, message: "No login is in progress for this provider. Press Login again." };
-  pendingRedirects.delete(entry.state);
+  const entry = consumeStateFor(provider, state.trim());
+  if (!entry) {
+    return { ok: false, message: "Unknown or expired login state. Start the login again." };
+  }
   return exchange(values, entry, code);
 }
 
@@ -503,7 +559,7 @@ async function exchange(values: ConnectorValues, entry: PendingRedirect, code: s
     const clientSecret = await resolveSecret(entry.clientSecretRef);
     if (clientSecret === undefined) {
       throw new Error(
-        `the Gitea client secret reference ${entry.clientSecretRef} does not resolve; store it in DSH and try again`,
+        `the Gitea client secret reference ${entry.clientSecretRef} does not resolve; store it in Paseo and try again`,
       );
     }
     const body = new URLSearchParams({
@@ -549,6 +605,15 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>Connector</title>
 <style>body{font:15px/1.5 system-ui;margin:0;display:grid;place-items:center;height:100vh;background:#181B1A;color:#e8e8e8}div{text-align:center;max-width:32rem;padding:2rem}</style>
 <div><h1>Connector</h1><p>%MESSAGE%</p><p>You can close this tab and return to Paseo.</p></div>`;
 
+/** Stop the listener (plugin cleanup and tests). */
+export async function stopCallbackServer(): Promise<void> {
+  if (server === null) return;
+  const current = server;
+  server = null;
+  boundPort = 0;
+  await new Promise<void>((resolve) => current.close(() => resolve()));
+}
+
 /** Start (or reuse) the callback listener. Idempotent per port. */
 export async function ensureCallbackServer(port: number, values: () => Promise<ConnectorValues>): Promise<number> {
   if (server && boundPort === port) return boundPort;
@@ -561,15 +626,17 @@ export async function ensureCallbackServer(port: number, values: () => Promise<C
   const instance = createServer((request, response) => {
     void (async () => {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
-      const match = /^\/oauth\/callback\/(github|gitea|cloudflare)$/.exec(url.pathname);
-      if (!match) {
+      const callbackProvider = callbackProviderFromPath(url.pathname);
+      if (callbackProvider === null) {
         response.writeHead(404, { "Content-Type": "text/plain" }).end("Not found");
         return;
       }
-      const provider = match[1] as ProviderId;
-      const code = url.searchParams.get("code") ?? "";
-      const state = url.searchParams.get("state") ?? "";
-      const error = url.searchParams.get("error");
+      const provider = callbackProvider as ProviderId;
+      const query = parseCallbackQuery(url.search);
+      const code = query.code;
+      const state = query.state;
+      const error = query.error;
+      const errorDescription = query.errorDescription;
 
       const done = (message: string) => {
         const safe = String(message)
@@ -580,29 +647,33 @@ export async function ensureCallbackServer(port: number, values: () => Promise<C
         response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(PAGE.replace("%MESSAGE%", safe));
       };
 
+      const attempt = state === "" ? null : consumeStateFor(provider, state);
+
       if (error) {
-        markResult(provider, "error", `Provider returned ${error}`, null);
-        done(`Login failed: ${error}`);
+        // Only a state-authenticated callback may change the polled result. A
+        // hand-visited or stale URL still gets a diagnostic page.
+        if (attempt !== null) {
+          markResult(provider, "error", `Provider returned ${error}`, null);
+        }
+        done(`Login failed: ${error}${errorDescription === "" ? "" : `: ${errorDescription}`}`);
         return;
       }
       if (!code) {
-        markResult(provider, "error", "The callback carried no code.", null);
-        done("The callback carried no code.");
+        // A manual browser visit is not a login result. Never end an unrelated
+        // active poll from this request.
+        done("The callback carried no code. This URL only completes a provider redirect.");
         return;
       }
       if (provider === "github") {
         done("GitHub uses the device flow; nothing to do here.");
         return;
       }
-
-      const entry = consumeState(state);
-      if (!entry || entry.provider !== provider) {
-        markResult(provider, "error", "Unknown or expired login state.", null);
+      if (attempt === null) {
         done("Unknown or expired login state. Start the login again from Paseo.");
         return;
       }
       const current = await values();
-      const result = await exchange(current, entry, code);
+      const result = await exchange(current, attempt, code);
       done(result.message);
     })().catch((error: unknown) => {
       try {

@@ -3,3 +3,6 @@ paseo-home
 workspace
 **/node_modules
 **/.git
+
+# Plugin UI test build
+**/.selftest-build

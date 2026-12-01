@@ -10,12 +10,15 @@ import {
   connectorLoginPollRpc,
   connectorLoginStartRpc,
   connectorLogoutRpc,
+  connectorSecretSetRpc,
   connectorStatusRpc,
   connectorTestRpc,
   type AliasState,
   type ProviderState,
 } from "../shared/contracts";
 import { connectorSettings, EMPTY_CONNECTOR_VALUES, type ConnectorValues } from "../shared/settings";
+import { connectorCallbackUri, parseCallbackQuery, type CallbackStyle } from "../shared/callbacks";
+import { browserOrigin } from "./web";
 
 type ProviderId = "github" | "cloudflare" | "gitea";
 type Report = RpcOutput<typeof connectorStatusRpc>;
@@ -34,7 +37,28 @@ const PROVIDER_INSTRUCTIONS: Record<ProviderId, string> = {
   cloudflare:
     "Cloudflare uses a public PKCE OAuth client — there is no client secret. Register the callback URI below on the client, then authorize in the tab that opens.",
   gitea:
-    "Gitea uses an OAuth2 authorization-code flow. The application's client secret is read from its credential reference at exchange time, never from this page.",
+    "Gitea uses an OAuth2 authorization-code flow. Save the application Client ID and Client Secret here; the secret is written once through its credential reference.",
+};
+
+const PROVIDER_GUIDES: Record<ProviderId, string[]> = {
+  github: [
+    "Create a GitHub OAuth App and enable Device Flow.",
+    "Save its public Client ID here — the device flow uses no client secret.",
+    "Press Start device flow, then approve the code on github.com.",
+  ],
+  gitea: [
+    "Set the Base URL to your instance origin.",
+    "Create an OAuth2 application in your Gitea account settings.",
+    "Register the Callback URI shown here exactly as written.",
+    "Copy the application Client ID and Client Secret into this panel.",
+    "Press Login and authorize the application in the new tab.",
+  ],
+  cloudflare: [
+    "Create an OAuth client under Manage Account → OAuth clients.",
+    "Use token authentication None (PKCE) — there is no client secret.",
+    "Register the Callback URI shown here, then save the public Client ID.",
+    "Press Login and authorize in the new tab.",
+  ],
 };
 
 const REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -190,6 +214,7 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
   const completeLogin = useRpc(connectorLoginCompleteRpc);
   const logout = useRpc(connectorLogoutRpc);
   const testConnection = useRpc(connectorTestRpc);
+  const saveClientSecret = useRpc(connectorSecretSetRpc);
 
   const [report, setReport] = useState<Report | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -201,6 +226,7 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
   const [baseDraft, setBaseDraft] = useState("");
   const [baseTouched, setBaseTouched] = useState(false);
   const [loginOpen, setLoginOpen] = useState<ProviderId | null>(null);
+  const [loginAlias, setLoginAlias] = useState<string | null>(null);
   const [deviceCode, setDeviceCode] = useState<string | null>(null);
   const [deviceUri, setDeviceUri] = useState("https://github.com/login/device");
   const [loginPending, setLoginPending] = useState<ProviderId | null>(null);
@@ -208,11 +234,18 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
   const [pasteCode, setPasteCode] = useState("");
   const [clientIdDraft, setClientIdDraft] = useState("");
   const [clientIdEditing, setClientIdEditing] = useState<ProviderId | null>(null);
+  const [secretEditing, setSecretEditing] = useState(false);
+  const [secretDraft, setSecretDraft] = useState("");
+  const [secretRevealed, setSecretRevealed] = useState(false);
+  const [originEditing, setOriginEditing] = useState<ProviderId | null>(null);
+  const [originDraft, setOriginDraft] = useState("");
+  const [guideOpen, setGuideOpen] = useState<ProviderId | null>(null);
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const restored = useRef(false);
 
   const mono = Platform.select({ ios: "Menlo", default: "monospace" });
   const contentPadding = layout.compact ? 16 : 24;
+  const tabOrigin = browserOrigin();
 
   const note = (provider: ProviderId | "page", text: string) => {
     setNotes((current) => ({ ...current, [provider]: text }));
@@ -253,7 +286,7 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
   const clearedLegacy = useRef(false);
   useEffect(() => {
     if (clearedLegacy.current || settings.status !== "ready" || report === null) return;
-    if (settings.values.giteaClientSecret !== "" && report.settings.giteaClientSecretConfigured) {
+    if (settings.values.giteaClientSecret !== "" && report.settings.legacyGiteaClientSecretMatchesRef) {
       clearedLegacy.current = true;
       void settings.save({ ...settings.values, giteaClientSecret: "" }, settings.revision);
     }
@@ -270,11 +303,7 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
           const answer = await pollLogin({ provider: loginPending });
           if (answer.status === "connected") {
             if (pollTimer.current) clearInterval(pollTimer.current);
-            setLoginPending(null);
-            setLoginOpen(null);
-            setDeviceCode(null);
-            setLoginRedirect(null);
-            setPasteCode("");
+            resetLoginPanel();
             note(loginPending, answer.message);
             await refresh();
           } else if (answer.status === "error" || answer.status === "idle") {
@@ -393,12 +422,114 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
     }
   };
 
-  const onLogin = async (provider: ProviderId, row?: AliasState) => {
-    const alias = row?.alias;
+  const resetLoginPanel = () => {
+    setLoginOpen(null);
+    setLoginAlias(null);
+    setLoginPending(null);
+    setDeviceCode(null);
+    setLoginRedirect(null);
+    setPasteCode("");
+    setClientIdEditing(null);
+    setClientIdDraft("");
+    setSecretEditing(false);
+    setSecretDraft("");
+    setSecretRevealed(false);
+    setOriginEditing(null);
+    setOriginDraft("");
+    setGuideOpen(null);
+  };
+
+  const openLoginPanel = (provider: ProviderId, alias: string) => {
+    resetLoginPanel();
+    setLoginOpen(provider);
+    setLoginAlias(alias);
+    note(provider, "");
+  };
+
+  const saveSecret = async () => {
+    if (secretDraft.trim() === "") return;
+    setBusy("secret:gitea");
+    try {
+      const result = await saveClientSecret({ provider: "gitea", secret: secretDraft });
+      // Clear the draft before any await that can render again.
+      setSecretEditing(false);
+      setSecretDraft("");
+      setSecretRevealed(false);
+      note("gitea", `Client secret saved to ${result.credentialRef}.`);
+      await refresh();
+    } catch (error) {
+      note("gitea", error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const persistCallbackOrigin = async (provider: ProviderId, raw: string) => {
+    if (provider === "github") return;
+    const draft = raw.trim().replace(/\/+$/u, "");
+    if (draft !== "" && !/^https?:\/\/[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/u.test(draft)) {
+      note(provider, "Callback origin must be an origin only, e.g. https://paseo.example.com.");
+      return;
+    }
+    const next: ConnectorValues = { ...values };
+    if (provider === "gitea") next.giteaCallbackOrigin = draft;
+    else next.cloudflareCallbackOrigin = draft;
+    setBusy(`origin:${provider}`);
+    const saved = await saveSettings(next, provider, draft === "" ? "Callback origin cleared." : "Callback origin saved.");
+    setBusy(null);
+    if (saved) {
+      setOriginEditing(null);
+      setOriginDraft("");
+    }
+  };
+
+  const saveCallbackOrigin = async (provider: ProviderId) => {
+    await persistCallbackOrigin(provider, originDraft);
+  };
+
+  const saveCallbackStyle = async (provider: ProviderId, style: "" | "legacy" | "dsh") => {
+    const next: ConnectorValues = { ...values };
+    if (provider === "gitea") next.giteaCallbackStyle = style;
+    else if (provider === "cloudflare") next.cloudflareCallbackStyle = style;
+    else return;
+    setBusy(`style:${provider}`);
+    await saveSettings(next, provider, "Callback path saved.");
+    setBusy(null);
+  };
+
+  const onLogin = async (provider: ProviderId, alias?: string) => {
+    const targetAlias = alias ?? report?.providers.find((entry) => entry.id === provider)?.defaultAlias;
     note(provider, "");
     setBusy(`login:${provider}`);
     try {
-      const result = await startLogin({ provider, alias });
+      const callback = provider === "gitea"
+        ? report?.settings.callback.gitea ?? null
+        : provider === "cloudflare"
+          ? report?.settings.callback.cloudflare ?? null
+          : null;
+      const style = provider === "gitea"
+        ? report?.settings.giteaCallbackStyle
+        : report?.settings.cloudflareCallbackStyle;
+      const origin = callback === null
+        ? undefined
+        : callback.configured
+          ? callback.origin
+          : tabOrigin !== ""
+            ? tabOrigin
+            : callback.origin;
+      const effectiveStyle: CallbackStyle | undefined = style === "legacy" || style === "dsh"
+        ? style
+        : origin === undefined
+          ? undefined
+          : callback?.configured || tabOrigin !== ""
+            ? "legacy"
+            : "dsh";
+      const result = await startLogin({
+        provider,
+        alias: targetAlias,
+        ...(origin === undefined ? {} : { redirectOrigin: origin }),
+        ...(effectiveStyle === undefined ? {} : { callbackStyle: effectiveStyle }),
+      });
       if (result.mode === "error") {
         note(provider, result.message);
         return;
@@ -423,15 +554,17 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
   };
 
   const onComplete = async (provider: ProviderId) => {
+    const callback = parseCallbackQuery(pasteCode);
+    if (callback.code === "" || callback.state === "") {
+      note(provider, "Paste the full callback URL; it must contain both code and state.");
+      return;
+    }
     setBusy(`complete:${provider}`);
     try {
-      const result = await completeLogin({ provider, code: pasteCode.trim() });
+      const result = await completeLogin({ provider, code: callback.code, state: callback.state });
       note(provider, result.message);
       if (result.ok) {
-        setPasteCode("");
-        setLoginRedirect(null);
-        setLoginPending(null);
-        setLoginOpen(null);
+        resetLoginPanel();
         await refresh();
       }
     } catch (error) {
@@ -462,9 +595,7 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
     try {
       const result = await logout({ provider, alias: row.alias });
       note(provider, result.message);
-      setLoginOpen(null);
-      setLoginPending(null);
-      setDeviceCode(null);
+      resetLoginPanel();
       await refresh();
     } catch (error) {
       note(provider, error instanceof Error ? error.message : String(error));
@@ -503,7 +634,7 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
         <View style={{ gap: 4 }}>
           <Text style={{ color: theme.colors.foreground, fontSize: 22, fontWeight: "600" }}>Connector</Text>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
-            Credential references for this workspace. Each alias names a DSH credential reference; the value never
+            Credential references for this workspace. Each alias names a Paseo credential reference; the value never
             enters this page.
           </Text>
         </View>
@@ -523,6 +654,46 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
           const providerNote = notes[provider.id] ?? "";
           const loginVisible = loginOpen === provider.id;
           const isBusy = busy !== null;
+          const publicClientId = provider.id === "github"
+            ? report.settings.githubClientId
+            : provider.id === "gitea"
+              ? report.settings.giteaClientId
+              : report.settings.cloudflareClientId;
+          const serverCallback = provider.id === "gitea"
+            ? report.settings.callback.gitea
+            : provider.id === "cloudflare"
+              ? report.settings.callback.cloudflare
+              : null;
+          const callbackStyleSetting = provider.id === "gitea"
+            ? report.settings.giteaCallbackStyle
+            : report.settings.cloudflareCallbackStyle;
+          // The browser tab is the usual Docker/remote case. Paseo's daemon
+          // reserves /api, but serves the legacy app callback, so a tab origin
+          // defaults to legacy. Native/no-tab keeps the listener/API default.
+          const previewOrigin = serverCallback === null
+            ? ""
+            : serverCallback.configured
+              ? serverCallback.origin
+              : tabOrigin !== ""
+                ? tabOrigin
+                : serverCallback.origin;
+          const previewStyle: CallbackStyle = callbackStyleSetting === "legacy" || callbackStyleSetting === "dsh"
+            ? callbackStyleSetting
+            : serverCallback === null
+              ? "legacy"
+              : serverCallback.configured || tabOrigin !== ""
+                ? "legacy"
+                : "dsh";
+          const callbackInfo = serverCallback === null
+            ? null
+            : {
+                ...serverCallback,
+                origin: previewOrigin,
+                uri: connectorCallbackUri(previewOrigin, provider.id as "gitea" | "cloudflare", previewStyle),
+                style: previewStyle,
+              };
+          const loginReady = publicClientId !== "" &&
+            (provider.id !== "gitea" || report.settings.giteaClientSecretConfigured);
           return (
             <View key={provider.id} style={cardStyle(theme)}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -577,18 +748,10 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
                             disabled={isBusy}
                             onPress={() => {
                               if (loginVisible) {
-                                setLoginOpen(null);
-                                setLoginPending(null);
-                                setDeviceCode(null);
+                                resetLoginPanel();
                                 return;
                               }
-                              setLoginOpen(provider.id);
-                              setDeviceCode(null);
-                              setLoginRedirect(null);
-                              setPasteCode("");
-                              setClientIdDraft("");
-                              setClientIdEditing(null);
-                              void onLogin(provider.id, row);
+                              openLoginPanel(provider.id, row.alias);
                             }}
                           />
                         )}
@@ -620,7 +783,7 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
               {loginVisible ? (
                 <View
                   style={{
-                    gap: 6,
+                    gap: 8,
                     paddingTop: 8,
                     borderTopWidth: 1,
                     borderTopColor: theme.colors.border,
@@ -630,28 +793,69 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
                     {PROVIDER_INSTRUCTIONS[provider.id]}
                   </Text>
 
-                  {loginConfigured(provider.id, report) ? null : (
-                    <View style={{ gap: 4 }}>
-                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                        Public OAuth client id
+                  <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+                    <Button
+                      label="Guide"
+                      theme={theme}
+                      onPress={() => setGuideOpen(guideOpen === provider.id ? null : provider.id)}
+                    />
+                    <Button label="Cancel" theme={theme} onPress={resetLoginPanel} />
+                  </View>
+
+                  {guideOpen === provider.id ? (
+                    <View
+                      style={{
+                        gap: 4,
+                        padding: 10,
+                        borderRadius: 6,
+                        backgroundColor: theme.colors.surface2,
+                      }}
+                    >
+                      {PROVIDER_GUIDES[provider.id].map((step, index) => (
+                        <Text key={`${provider.id}:guide:${index}`} style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                          {`${index + 1}. ${step}`}
+                        </Text>
+                      ))}
+                    </View>
+                  ) : null}
+
+                  {/* Client ID: public identifier, shown in full once saved. */}
+                  {publicClientId !== "" && clientIdEditing !== provider.id ? (
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Client ID:</Text>
+                      <Text style={{ color: theme.colors.foreground, fontSize: 12, fontFamily: mono }}>
+                        {publicClientId}
                       </Text>
-                      {clientIdEditing === provider.id ? (
-                        <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
-                          <TextField
-                            accessibilityLabel="OAuth client id"
-                            onChangeText={setClientIdDraft}
-                            placeholder="public client id"
-                            theme={theme}
-                            value={clientIdDraft}
-                          />
-                          <Button
-                            label="Save"
-                            tone="primary"
-                            theme={theme}
-                            disabled={isBusy || clientIdDraft.trim() === ""}
-                            busy={busy === `clientid:${provider.id}`}
-                            onPress={() => void saveClientId(provider.id)}
-                          />
+                      <Button
+                        label="Edit"
+                        theme={theme}
+                        disabled={isBusy}
+                        onPress={() => {
+                          setClientIdEditing(provider.id);
+                          setClientIdDraft(publicClientId);
+                        }}
+                      />
+                    </View>
+                  ) : (
+                    <View style={{ gap: 4 }}>
+                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Client ID</Text>
+                      <View style={{ flexDirection: "row", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                        <TextField
+                          accessibilityLabel="OAuth client ID"
+                          onChangeText={setClientIdDraft}
+                          placeholder="public client ID"
+                          theme={theme}
+                          value={clientIdDraft}
+                        />
+                        <Button
+                          label="Save"
+                          tone="primary"
+                          theme={theme}
+                          disabled={isBusy || clientIdDraft.trim() === ""}
+                          busy={busy === `clientid:${provider.id}`}
+                          onPress={() => void saveClientId(provider.id)}
+                        />
+                        {clientIdEditing === provider.id ? (
                           <Button
                             label="Cancel"
                             theme={theme}
@@ -660,66 +864,210 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
                               setClientIdDraft("");
                             }}
                           />
-                        </View>
-                      ) : (
-                        <View style={{ flexDirection: "row" }}>
-                          <Button
-                            label="Set client ID"
-                            theme={theme}
-                            disabled={isBusy}
-                            onPress={() => {
-                              setClientIdEditing(provider.id);
-                              setClientIdDraft("");
-                            }}
-                          />
-                        </View>
-                      )}
+                        ) : null}
+                      </View>
+                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                        Public OAuth client identifier. It travels in the authorize URL and is not a secret.
+                      </Text>
                     </View>
                   )}
 
-                  {provider.id === "github" && loginPending === null && loginConfigured(provider.id, report) ? (
-                    <View style={{ flexDirection: "row" }}>
-                      <Button
-                        label="Start device flow"
-                        tone="primary"
-                        theme={theme}
-                        disabled={isBusy}
-                        busy={busy === `login:${provider.id}`}
-                        onPress={() => void onLogin(provider.id, provider.aliases[0])}
-                      />
-                    </View>
+                  {/* Gitea is the one provider with an application client secret. */}
+                  {provider.id === "gitea" ? (
+                    report.settings.giteaClientSecretConfigured && !secretEditing ? (
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <Text style={{ color: theme.colors.statusSuccess, fontSize: 12 }}>
+                          Saved — a client secret is stored.
+                        </Text>
+                        <Button
+                          label="Replace"
+                          theme={theme}
+                          disabled={isBusy}
+                          onPress={() => {
+                            setSecretEditing(true);
+                            setSecretDraft("");
+                            setSecretRevealed(false);
+                          }}
+                        />
+                      </View>
+                    ) : (
+                      <View style={{ gap: 4 }}>
+                        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                          Application client secret
+                        </Text>
+                        <View style={{ flexDirection: "row", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                          <TextField
+                            accessibilityLabel="Gitea client secret"
+                            onChangeText={setSecretDraft}
+                            placeholder="client secret"
+                            secureTextEntry={!secretRevealed}
+                            theme={theme}
+                            value={secretDraft}
+                          />
+                          <Button
+                            label={secretRevealed ? "Hide" : "Show"}
+                            theme={theme}
+                            onPress={() => setSecretRevealed((value) => !value)}
+                          />
+                          <Button
+                            label="Save secret"
+                            tone="primary"
+                            theme={theme}
+                            disabled={isBusy || secretDraft.trim() === ""}
+                            busy={busy === "secret:gitea"}
+                            onPress={() => void saveSecret()}
+                          />
+                          {secretEditing ? (
+                            <Button
+                              label="Cancel"
+                              theme={theme}
+                              onPress={() => {
+                                setSecretEditing(false);
+                                setSecretDraft("");
+                                setSecretRevealed(false);
+                              }}
+                            />
+                          ) : null}
+                        </View>
+                        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                          The value is written once through its credential reference and is never shown again.
+                        </Text>
+                      </View>
+                    )
                   ) : null}
 
-                  {provider.id === "gitea" && !report.settings.giteaClientSecretConfigured ? (
-                    <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
-                      The Gitea client secret reference is not resolving. Store GITEA_CLIENT_SECRET in DSH
-                      credentials, the environment, or a .env before finishing the login.
-                    </Text>
-                  ) : null}
-
-                  {provider.id !== "github" && loginRedirect !== null ? (
-                    <View style={{ gap: 2 }}>
+                  {callbackInfo !== null ? (
+                    <View
+                      style={{
+                        gap: 6,
+                        paddingTop: 8,
+                        borderTopWidth: 1,
+                        borderTopColor: theme.colors.border,
+                      }}
+                    >
                       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                        Register this redirect URI on the OAuth app (exact match)
+                        Callback URI to register on the OAuth2 application
                       </Text>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                         <Text style={{ color: theme.colors.foreground, fontSize: 12, fontFamily: mono }}>
-                          {loginRedirect}
+                          {callbackInfo.uri}
+                        </Text>
+                        <Button label="Copy" theme={theme} onPress={() => void copyText(callbackInfo.uri)} />
+                      </View>
+                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                        {callbackInfo.style === "dsh"
+                          ? "API path. On a page origin, the reverse proxy must forward this path to the Connector listener on port 53682."
+                          : tabOrigin !== ""
+                            ? "Legacy path served by the Paseo app on this tab's origin; it is also answered by the Connector listener."
+                            : "Legacy path served by the Paseo app and also answered by the Connector listener."}
+                      </Text>
+
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Callback path</Text>
+                        {(["", "legacy", "dsh"] as const).map((style) => (
+                          <Button
+                            key={`${provider.id}:style:${style || "auto"}`}
+                            label={style === "" ? "Auto" : style === "legacy" ? "Legacy" : "API path"}
+                            tone={callbackStyleSetting === style ? "primary" : "plain"}
+                            theme={theme}
+                            disabled={isBusy}
+                            busy={busy === `style:${provider.id}`}
+                            onPress={() => void saveCallbackStyle(provider.id, style)}
+                          />
+                        ))}
+                      </View>
+
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Callback origin</Text>
+                        <Text style={{ color: theme.colors.foreground, fontSize: 12, fontFamily: mono }}>
+                          {callbackInfo.configured
+                            ? callbackInfo.origin
+                            : tabOrigin !== ""
+                              ? "(derived from this tab)"
+                              : "(derived from listener)"}
                         </Text>
                         <Button
-                          label="Copy"
+                          label="Edit"
                           theme={theme}
-                          onPress={() => void copyText(loginRedirect)}
+                          disabled={isBusy}
+                          onPress={() => {
+                            setOriginEditing(provider.id);
+                            setOriginDraft(callbackInfo.origin);
+                          }}
                         />
+                        {tabOrigin !== "" && callbackInfo.configured && callbackInfo.origin !== tabOrigin ? (
+                          <Button
+                            label="Use this tab"
+                            theme={theme}
+                            disabled={isBusy}
+                            busy={busy === `origin:${provider.id}`}
+                            onPress={() => void persistCallbackOrigin(provider.id, "")}
+                          />
+                        ) : null}
                       </View>
+                      {originEditing === provider.id ? (
+                        <View style={{ gap: 4 }}>
+                          <View style={{ flexDirection: "row", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                            <TextField
+                              accessibilityLabel="Callback origin"
+                              onChangeText={setOriginDraft}
+                              placeholder="https://paseo.example.com"
+                              theme={theme}
+                              value={originDraft}
+                            />
+                            <Button
+                              label="Save"
+                              tone="primary"
+                              theme={theme}
+                              disabled={isBusy}
+                              busy={busy === `origin:${provider.id}`}
+                              onPress={() => void saveCallbackOrigin(provider.id)}
+                            />
+                            <Button
+                              label="Cancel"
+                              theme={theme}
+                              onPress={() => {
+                                setOriginEditing(null);
+                                setOriginDraft("");
+                              }}
+                            />
+                          </View>
+                          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                            Origin only, no path. Clearing it falls back to this tab's origin, or the listener
+                            when no tab is available; the plugin appends the callback path itself.
+                          </Text>
+                        </View>
+                      ) : null}
                     </View>
                   ) : null}
 
+                  {loginPending === provider.id ? (
+                    <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
+                      Waiting for the provider. Approve the request in the browser tab that opened.
+                    </Text>
+                  ) : (
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <Button
+                        label={provider.id === "github" ? "Start device flow" : "Login"}
+                        tone="primary"
+                        theme={theme}
+                        disabled={isBusy || !loginReady}
+                        busy={busy === `login:${provider.id}`}
+                        onPress={() => void onLogin(provider.id, loginAlias ?? provider.defaultAlias)}
+                      />
+                      {!loginReady ? (
+                        <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
+                          {publicClientId === ""
+                            ? "Save the public Client ID first."
+                            : "Save the application client secret first."}
+                        </Text>
+                      ) : null}
+                    </View>
+                  )}
+
                   {deviceCode !== null ? (
                     <View style={{ gap: 6 }}>
-                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                        Enter this code at
-                      </Text>
+                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Enter this code at</Text>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                         <Text
                           style={{
@@ -747,16 +1095,17 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
                     </View>
                   ) : null}
 
-                  {provider.id !== "github" && loginPending !== null ? (
+                  {loginPending === provider.id && provider.id !== "github" ? (
                     <View style={{ gap: 6 }}>
                       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                        After approving, paste the code from the callback URL if the tab did not finish by itself.
+                        If the tab did not finish by itself, paste the full callback URL (it contains code and
+                        state).
                       </Text>
-                      <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+                      <View style={{ flexDirection: "row", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                         <TextField
-                          accessibilityLabel="Authorization code"
+                          accessibilityLabel="Callback URL"
                           onChangeText={setPasteCode}
-                          placeholder="code from ?code=…"
+                          placeholder="https://…/callback?code=…&state=…"
                           theme={theme}
                           value={pasteCode}
                         />
@@ -772,32 +1121,11 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
                     </View>
                   ) : null}
 
-                  {provider.id !== "github" && loginPending === null ? (
-                    <View style={{ flexDirection: "row" }}>
-                      <Button
-                        label="Login"
-                        tone="primary"
-                        theme={theme}
-                        disabled={isBusy}
-                        busy={busy === `login:${provider.id}`}
-                        onPress={() => void onLogin(provider.id, provider.aliases[0])}
-                      />
-                    </View>
+                  {loginRedirect !== null ? (
+                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontFamily: mono }}>
+                      {loginRedirect}
+                    </Text>
                   ) : null}
-
-                  <View style={{ flexDirection: "row", gap: 6 }}>
-                    <Button
-                      label="Cancel"
-                      theme={theme}
-                      onPress={() => {
-                        setLoginOpen(null);
-                        setLoginPending(null);
-                        setDeviceCode(null);
-                        setLoginRedirect(null);
-                        setPasteCode("");
-                      }}
-                    />
-                  </View>
                 </View>
               ) : null}
 
@@ -882,8 +1210,8 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
                     </View>
                   </View>
                   <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                    A credential reference NAME that DSH resolves. Storing the credential itself happens in DSH, not
-                    here.
+                    A credential reference NAME that Paseo resolves. Storing the credential itself happens in Paseo,
+                    not here.
                   </Text>
                   <View style={{ flexDirection: "row" }}>
                     <Button
@@ -899,7 +1227,7 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
               ) : null}
 
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                Manage the token in DSH credentials / environment.
+                Manage the token in Paseo credentials / environment.
               </Text>
               {providerNote !== "" ? (
                 <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{providerNote}</Text>
@@ -910,8 +1238,8 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
 
         <View style={{ ...cardStyle(theme), gap: 4 }}>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-            This plugin stores credential REFERENCE names only. The credential values live in DSH —
-            .credentials.yaml, the environment, or a .env — and are resolved per call:
+            This plugin stores credential REFERENCE names only. The credential values live in Paseo —
+            .credential.yaml, the environment, or a .env — and are resolved per call:
           </Text>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontFamily: mono }}>
             {report.storePath}
@@ -925,10 +1253,4 @@ export function ConnectorScreen({ theme, layout }: PluginScreenProps) {
       </View>
     </ScrollView>
   );
-}
-
-function loginConfigured(provider: ProviderId, report: Report): boolean {
-  if (provider === "github") return report.settings.githubClientIdConfigured;
-  if (provider === "gitea") return report.settings.giteaClientIdConfigured;
-  return report.settings.cloudflareClientIdConfigured;
 }

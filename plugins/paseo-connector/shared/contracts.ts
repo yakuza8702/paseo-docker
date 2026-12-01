@@ -57,10 +57,33 @@ export const connectorStatusRpc = defineRpc({
     /** Non-secret setup facts for the login panel. */
     settings: z.object({
       giteaBaseUrl: z.string(),
+      githubClientId: z.string(),
+      giteaClientId: z.string(),
+      cloudflareClientId: z.string(),
       githubClientIdConfigured: z.boolean(),
       giteaClientIdConfigured: z.boolean(),
       cloudflareClientIdConfigured: z.boolean(),
       giteaClientSecretConfigured: z.boolean(),
+      /** True only when the settings secret exactly equals the resolved ref. */
+      legacyGiteaClientSecretMatchesRef: z.boolean(),
+      giteaCallbackOrigin: z.string(),
+      cloudflareCallbackOrigin: z.string(),
+      giteaCallbackStyle: z.enum(["", "legacy", "dsh"]),
+      cloudflareCallbackStyle: z.enum(["", "legacy", "dsh"]),
+      callback: z.object({
+        gitea: z.object({
+          origin: z.string(),
+          uri: z.string(),
+          style: z.enum(["legacy", "dsh"]),
+          configured: z.boolean(),
+        }),
+        cloudflare: z.object({
+          origin: z.string(),
+          uri: z.string(),
+          style: z.enum(["legacy", "dsh"]),
+          configured: z.boolean(),
+        }),
+      }),
     }),
     /** An in-flight login, so a reloaded page can restore the card. */
     pendingLogin: z
@@ -82,7 +105,14 @@ export const connectorStatusRpc = defineRpc({
  */
 export const connectorLoginStartRpc = defineRpc({
   name: "connector.login.start",
-  input: z.object({ provider: providerId, alias: z.string().optional() }),
+  input: z.object({
+    provider: providerId,
+    alias: z.string().optional(),
+    /** Origin derived from the browser tab (web); validated server-side. */
+    redirectOrigin: z.string().optional(),
+    /** Path style chosen for this attempt; defaults to the configured style. */
+    callbackStyle: z.enum(["legacy", "dsh"]).optional(),
+  }),
   output: z.discriminatedUnion("mode", [
     z.object({
       mode: z.literal("device"),
@@ -115,11 +145,22 @@ export const connectorLoginPollRpc = defineRpc({
   }),
 });
 
-/** Finish a redirect flow by pasting the `code` from the callback URL. */
+/** Finish a redirect flow by pasting the full callback URL (code + state). */
 export const connectorLoginCompleteRpc = defineRpc({
   name: "connector.login.complete",
-  input: z.object({ provider: providerId, code: z.string().min(1) }),
+  input: z.object({ provider: providerId, code: z.string().min(1), state: z.string().optional() }),
   output: z.object({ ok: z.boolean(), message: z.string() }),
+});
+
+/**
+ * Store the Gitea OAuth2 application client secret. WRITE/transient: the value
+ * is accepted once, written through the configured reference, and never
+ * returned or logged.
+ */
+export const connectorSecretSetRpc = defineRpc({
+  name: "connector.secret.set",
+  input: z.object({ provider: z.literal("gitea"), secret: z.string().min(1).max(4096) }),
+  output: z.object({ ok: z.boolean(), credentialRef: z.string() }),
 });
 
 /** Live check: make one real call with the resolved token. */

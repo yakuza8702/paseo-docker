@@ -4,10 +4,10 @@ import { z } from "zod";
 /**
  * Connector settings — PUBLIC CONFIGURATION ONLY.
  *
- * The DSH bundle this plugin ports stores a credential REFERENCE NAME per
- * provider alias (`GITHUB_TOKEN`), never the value. That model is copied here:
- * a card shows `default → GITHUB_TOKEN`, and the value is resolved per call
- * from `.credentials.yaml`, the environment, or a `.env`.
+ * This connector stores a credential REFERENCE NAME per provider alias
+ * (`GITHUB_TOKEN`), never the value: a card shows `default → GITHUB_TOKEN`,
+ * and the value is resolved per call from `.credential.yaml`, the environment,
+ * or a `.env`.
  *
  * There is deliberately no token field. The only secret-ish values that ever
  * existed in the old Paseo port are kept below as legacy fields so an upgrade
@@ -44,7 +44,7 @@ const providerSection = (credentialRef: string, refreshCredentialRef: string) =>
 export const connectorSettings = defineSettings({
   id: "connector",
   scope: "host",
-  version: 2,
+  version: 3,
   schema: z.object({
     github: providerSection("GITHUB_TOKEN", "GITHUB_REFRESH_TOKEN").extend({
       /** REST origin; empty = https://api.github.com. */
@@ -82,6 +82,19 @@ export const connectorSettings = defineSettings({
     cloudflareCallbackOrigin: z.string().default(""),
     /** Optional redirect ORIGIN override for Gitea. */
     giteaCallbackOrigin: z.string().default(""),
+    /**
+     * Which callback path the authorize call sends. Legacy is the route the
+     * Paseo app already serves and the listener also answers; DSH is the
+     * `/api/connector/oauth/...` path and needs an explicit proxy route when the
+     * origin is not the listener itself.
+     */
+    /**
+     * Empty means auto: the listener-only (fresh) install uses the
+     * DSH-compatible path, while an explicit page origin keeps the legacy path
+     * that Paseo already serves. Existing documents are migrated to `legacy`.
+     */
+    cloudflareCallbackStyle: z.enum(["", "legacy", "dsh"]).default(""),
+    giteaCallbackStyle: z.enum(["", "legacy", "dsh"]).default(""),
 
     /* ------------------------------------------------------ behavior */
     /** Maximum characters one tool result keeps. */
@@ -117,7 +130,39 @@ export const connectorSettings = defineSettings({
    * credential store (a sync settings migration cannot write that store).
    */
   migrate(values, fromVersion) {
-    if (fromVersion >= 2) return values;
+    if (fromVersion >= 3) return values;
+    const previous = values && typeof values === "object" ? (values as Record<string, unknown>) : {};
+    if (fromVersion >= 2) {
+      // Version 2 used `oauthCallbackOrigin` as a shared fallback. Materialize
+      // it into each empty per-provider field now, so the v3 resolver can stop
+      // consulting the shared value and a later clear really derives the
+      // listener origin. Existing per-provider fields win.
+      const shared = typeof previous.oauthCallbackOrigin === "string"
+        ? previous.oauthCallbackOrigin.trim().replace(/\/+$/u, "")
+        : "";
+      const giteaOrigin = typeof previous.giteaCallbackOrigin === "string"
+        ? previous.giteaCallbackOrigin.trim()
+        : "";
+      const cloudflareOrigin = typeof previous.cloudflareCallbackOrigin === "string"
+        ? previous.cloudflareCallbackOrigin.trim()
+        : "";
+      const port = typeof previous.oauthPort === "number" && Number.isInteger(previous.oauthPort)
+        ? previous.oauthPort
+        : 53682;
+      // v2 with no origin used the loopback listener verbatim. Preserve the
+      // complete registered URI; clearing the field later deliberately derives
+      // from the browser tab in v3.
+      const loopback = `http://127.0.0.1:${port}`;
+      return {
+        ...previous,
+        giteaCallbackOrigin: giteaOrigin || shared || loopback,
+        cloudflareCallbackOrigin: cloudflareOrigin || shared || loopback,
+        // Version 2 documents predate the path selector. Keep their previously
+        // registered URI working instead of silently switching to the DSH path.
+        giteaCallbackStyle: "legacy",
+        cloudflareCallbackStyle: "legacy",
+      };
+    }
     const old = values && typeof values === "object" ? (values as Record<string, unknown>) : {};
     const text = (key: string): string => (typeof old[key] === "string" ? (old[key] as string) : "");
     const base = text("giteaBaseUrl").trim().replace(/\/$/, "");
@@ -149,6 +194,10 @@ export const connectorSettings = defineSettings({
       cloudflareOAuthScopes: text("cloudflareOAuthScopes") || text("cloudflareScopes"),
       cloudflareCallbackOrigin: text("cloudflareCallbackOrigin") || callbackOrigin,
       giteaCallbackOrigin: text("giteaCallbackOrigin") || callbackOrigin,
+      // Keep an existing OAuth registration working after the path selector is
+      // introduced; fresh documents still default to auto.
+      giteaCallbackStyle: "legacy",
+      cloudflareCallbackStyle: "legacy",
     };
   },
 });

@@ -1,27 +1,28 @@
 /**
- * Credential REFERENCES only — the model the DSH connector uses, ported to
- * Paseo.
+ * Credential REFERENCES only.
  *
  * A provider alias maps to a reference NAME such as `GITHUB_TOKEN`. That name
- * is configuration and lives in the plugin settings; the value lives in the
- * same places DSH reads it from, resolved once per operation:
+ * is configuration and lives in the plugin settings; the value is resolved once
+ * per operation:
  *
- *   1. `$DSH_HOME/.credentials.yaml` under `refs:`   → source `file`
- *   2. the daemon process environment                 → source `env`
- *   3. `$DSH_HOME/.env`                               → source `user-env`
- *   4. `<cwd>/.env`                                   → source `project-env`
+ *   1. `$PASEO_HOME/.credential.yaml` under `refs:`   → source `file`
+ *   2. the daemon process environment                  → source `env`
+ *   3. `<agent-cwd>/.env`                              → source `project-env`
+ *   4. `$PASEO_HOME/.env`                              → source `user-env`
+ *
+ * The previous `$DSH_HOME/.credentials.yaml` is read only until the Paseo
+ * document exists; migration copies the connector's configured references once
+ * and leaves the old file untouched.
  *
  * This module is the only place a value enters the plugin. It is handed
  * straight to one request's Authorization header, never returned to a route,
  * tool, log, or the page, and never described — no mask, no length, no prefix.
- * The public facts are: whether the reference resolves and which layer supplied
- * it. Empty values are absent everywhere, matching the DSH seam.
  *
  * OAuth logins write the access token and (when one is issued) the refresh
  * token through {@link setSecret}, into the managed YAML file with mode 0600.
  * The file is rewritten atomically and unrelated top-level sections are kept.
  */
-import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -59,7 +60,7 @@ export interface ProviderReferenceConfig {
 }
 
 export interface ConnectorReferenceConfig {
-  github?: ProviderReferenceConfig;
+  github?: ProviderReferenceConfig & { clientSecretRef?: string };
   cloudflare?: ProviderReferenceConfig;
   gitea?: ProviderReferenceConfig & { clientSecretRef?: string };
 }
@@ -173,27 +174,41 @@ export function clientSecretRefName(config: ConnectorReferenceConfig | undefined
 
 /* ------------------------------------------------------------------ paths */
 
-export function dshHome(env: NodeJS.ProcessEnv = process.env): string {
-  const configured = env.DSH_HOME?.trim();
-  return configured && configured.length > 0 ? configured : path.join(homedir(), ".dsh");
+export function paseoHome(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.PASEO_HOME?.trim();
+  return configured && configured.length > 0 ? configured : path.join(homedir(), ".paseo");
 }
 
 /** Where managed references live; this path is shown on the page, never a value. */
 export function storePath(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(dshHome(env), ".credentials.yaml");
+  return path.join(paseoHome(env), ".credential.yaml");
 }
 
 function userEnvPath(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(dshHome(env), ".env");
+  return path.join(paseoHome(env), ".env");
+}
+
+/** The previous manifest's ambient fallback; read-only, kept for migrations. */
+function legacyDshEnvPath(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.DSH_HOME?.trim();
+  const home = configured && configured.length > 0 ? configured : path.join(homedir(), ".dsh");
+  return path.join(home, ".env");
+}
+
+/** The previous DSH credential document; never written by this plugin. */
+export function legacyDshStorePath(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.DSH_HOME?.trim();
+  const home = configured && configured.length > 0 ? configured : path.join(homedir(), ".dsh");
+  return path.join(home, ".credentials.yaml");
 }
 
 function projectEnvPath(projectDir?: string): string {
   return path.join(projectDir && projectDir.trim() !== "" ? projectDir : process.cwd(), ".env");
 }
 
+/** The first Paseo port's raw JSON store; never written by this plugin. */
 export function legacyStorePath(env: NodeJS.ProcessEnv = process.env): string {
-  const home = env.PASEO_HOME?.trim() || path.join(homedir(), ".paseo");
-  return path.join(home, "plugin-connector", "credentials.json");
+  return path.join(paseoHome(env), "plugin-connector", "credentials.json");
 }
 
 /* -------------------------------------------------------------- YAML read */
@@ -356,23 +371,51 @@ function serialized<T>(task: () => Promise<T>): Promise<T> {
  * fatal for the write. Treating an unreadable document as empty would replace
  * a user's whole credentials file with only the one value being written.
  */
-async function readManagedDocumentStrict(): Promise<{ raw: string; refs: Map<string, string> }> {
+async function readManagedDocumentStrict(): Promise<{
+  exists: boolean;
+  raw: string;
+  refs: Map<string, string>;
+}> {
   try {
     const raw = await readFile(storePath(), "utf8");
-    return { raw, refs: parseCredentialDocument(raw) };
+    return { exists: true, raw, refs: parseCredentialDocument(raw) };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { raw: "", refs: new Map() };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return { exists: false, raw: "", refs: new Map() };
+    }
     throw new StoreUnavailableError("the credential document could not be read; no write was attempted");
   }
 }
 
-/** Tolerant read for display/resolution: an unreadable file contributes no refs. */
-async function readManagedDocument(): Promise<{ raw: string; refs: Map<string, string> }> {
+/**
+ * Tolerant read for resolution. Presence matters: once the Paseo document
+ * exists, the old DSH file is never consulted, so a Logout cannot be undone by
+ * a stale migration source.
+ */
+async function readManagedDocument(): Promise<{
+  exists: boolean;
+  raw: string;
+  refs: Map<string, string>;
+}> {
   try {
     const raw = await readFile(storePath(), "utf8");
-    return { raw, refs: parseCredentialDocument(raw) };
-  } catch {
-    return { raw: "", refs: new Map() };
+    return { exists: true, raw, refs: parseCredentialDocument(raw) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return { exists: false, raw: "", refs: new Map() };
+    }
+    // Unreadable, not absent: do not fall back to an older store and do not
+    // pretend the reference is unresolved for a write.
+    return { exists: true, raw: "", refs: new Map() };
+  }
+}
+
+async function readLegacyDshRefs(): Promise<Map<string, string> | undefined> {
+  try {
+    return parseCredentialDocument(await readFile(legacyDshStorePath(), "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Map();
+    return undefined;
   }
 }
 
@@ -439,11 +482,19 @@ export async function resolveReference(ref: string, projectDir?: string): Promis
   const fromFile = managed.refs.get(ref);
   if (fromFile !== undefined && fromFile !== "") return { value: fromFile, source: "file" };
 
+  // Only before the Paseo document exists (or if it was removed) may the old
+  // DSH document answer a read. Once the new file exists, it is authoritative.
+  if (!managed.exists) {
+    const legacy = await readLegacyDshRefs();
+    const fromLegacy = legacy?.get(ref);
+    if (fromLegacy !== undefined && fromLegacy !== "") return { value: fromLegacy, source: "file" };
+  }
+
   const fromEnv = process.env[ref];
   if (typeof fromEnv === "string" && fromEnv !== "") return { value: fromEnv, source: "env" };
 
-  // DSH's ambient fallback order: the calling project's `.env` first, then the
-  // harness-home `.env`. The project directory is the calling agent's cwd.
+  // Ambient fallback order: the calling project's `.env`, then the Paseo home
+  // `.env`, then the retired DSH home `.env` for an un-migrated deployment.
   const projectEnv = await readEnv(projectEnvPath(projectDir));
   const fromProject = projectEnv?.get(ref);
   if (fromProject !== undefined && fromProject !== "") return { value: fromProject, source: "project-env" };
@@ -451,6 +502,10 @@ export async function resolveReference(ref: string, projectDir?: string): Promis
   const userEnv = await readEnv(userEnvPath());
   const fromUser = userEnv?.get(ref);
   if (fromUser !== undefined && fromUser !== "") return { value: fromUser, source: "user-env" };
+
+  const legacyUserEnv = await readEnv(legacyDshEnvPath());
+  const fromLegacyUser = legacyUserEnv?.get(ref);
+  if (fromLegacyUser !== undefined && fromLegacyUser !== "") return { value: fromLegacyUser, source: "user-env" };
 
   return undefined;
 }
@@ -520,92 +575,132 @@ interface LegacyStore {
   cloudflare?: LegacyCredential | null;
 }
 
+/** Every reference this connector's configuration actually names. */
+function configuredReferenceNames(config?: ConnectorReferenceConfig): Set<string> {
+  const wanted = new Set<string>();
+  const add = (value: string): void => {
+    if (isRefName(value)) wanted.add(value);
+  };
+  for (const provider of PROVIDERS) {
+    add(refNameOf(config, provider));
+    add(refreshRefNameOf(config, provider));
+    const section = config?.[provider];
+    for (const alias of Object.keys(section?.aliases ?? {})) {
+      add(refNameOf(config, provider, alias));
+      add(refreshRefNameOf(config, provider, alias));
+    }
+  }
+  add(clientSecretRefName(config));
+  const githubClientSecret = config?.github?.clientSecretRef;
+  if (isRefName(githubClientSecret)) add(githubClientSecret);
+  return wanted;
+}
+
 /**
- * One-time move of the first Paseo port's `credentials.json` into the managed
- * YAML document. Values are compared in memory only; nothing is logged. The
- * legacy file is removed only after the managed write succeeds for every token
- * it held, so a failed migration never destroys the old copy.
+ * One-time copy of the previous credential stores into the Paseo document.
+ *
+ * The trigger is the ABSENCE of `/home/paseo/.paseo/.credential.yaml`. Once
+ * that file exists it is authoritative forever: the old DSH YAML and the first
+ * Paseo port's JSON are never consulted again. That is what makes Logout
+ * survive a restart instead of being undone by a second migration pass.
+ *
+ * The old files are deliberately left in place (mode and values untouched), so
+ * an operator can recover them. If the new document already exists, no legacy
+ * source is read and no conflict can overwrite it.
  */
 export async function migrateLegacyCredentials(
   config?: ConnectorReferenceConfig,
 ): Promise<{ access: number; refresh: number; removedLegacy: boolean }> {
-  let parsed: LegacyStore;
+  let managed: { exists: boolean; raw: string; refs: Map<string, string> };
   try {
-    parsed = JSON.parse(await readFile(legacyStorePath(), "utf8")) as LegacyStore;
+    managed = await readManagedDocumentStrict();
   } catch {
+    // Unreadable is not absent: never replace it, and never fall through to a
+    // legacy source that could resurrect a credential.
+    return { access: 0, refresh: 0, removedLegacy: false };
+  }
+  if (managed.exists) return { access: 0, refresh: 0, removedLegacy: false };
+
+  const legacyDsh = await readLegacyDshRefs();
+  if (legacyDsh === undefined) {
+    // The old document exists but could not be read. Do not create the new one
+    // from a partial picture; the resolver keeps its old-file fallback.
     return { access: 0, refresh: 0, removedLegacy: false };
   }
 
-  // The comparison table is the managed file ONLY. Ambient layers are checked
-  // separately below: a mismatching environment value must not be mistaken for
-  // "the legacy credential is already represented".
-  let managed: Map<string, string>;
+  let parsed: LegacyStore | undefined;
+  const legacyJsonPath = legacyStorePath();
   try {
-    managed = (await readManagedDocumentStrict()).refs;
-  } catch {
-    // Fail closed: an unreadable document must not become an empty store, and
-    // the legacy file stays exactly where it is.
-    return { access: 0, refresh: 0, removedLegacy: false };
+    const root: unknown = JSON.parse(await readFile(legacyJsonPath, "utf8"));
+    if (root === null || typeof root !== "object" || Array.isArray(root)) {
+      // `JSON.parse("null")`, an array or a scalar is not a store; do not create
+      // a new document that would silently omit it.
+      return { access: 0, refresh: 0, removedLegacy: false };
+    }
+    parsed = root as LegacyStore;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      // A malformed old JSON file must not be silently discarded by creating a
+      // new store that omits its tokens.
+      return { access: 0, refresh: 0, removedLegacy: false };
+    }
   }
 
+  const wanted = configuredReferenceNames(config);
+  const refs = new Map<string, string>();
   let access = 0;
   let refresh = 0;
-  let complete = true;
-  let hadStoredValue = false;
-
-  const migrateOne = async (ref: string, value: string): Promise<"written" | "represented" | "kept"> => {
-    const stored = managed.get(ref);
-    if (stored !== undefined && stored !== "") {
-      // An exact duplicate is represented. A different managed value is newer
-      // and must win; leaving the legacy file in place keeps the older value
-      // recoverable instead of silently deleting it.
-      if (stored === value) return "represented";
-      complete = false;
-      return "kept";
-    }
-    // An ambient value that already supplies a DIFFERENT credential is newer
-    // than this file. Keep the legacy copy rather than shadowing the operator's
-    // environment or deleting a value nothing else holds.
-    const ambient = await resolveSecret(ref);
-    if (ambient !== undefined) {
-      if (ambient === value) return "represented";
-      complete = false;
-      return "kept";
-    }
-    try {
-      await setSecret(ref, value);
-      managed.set(ref, value);
-      return "written";
-    } catch {
-      complete = false;
-      return "kept";
-    }
+  const add = (ref: string, value: string): void => {
+    if (!isRefName(ref) || value === "" || refs.has(ref)) return;
+    refs.set(ref, value);
+    if (/_REFRESH_TOKEN$/u.test(ref)) refresh += 1;
+    else access += 1;
   };
 
-  for (const provider of PROVIDERS) {
-    const entry = parsed[provider];
-    if (entry === null || entry === undefined) continue;
-    const token = typeof entry.token === "string" ? entry.token : "";
-    const refreshToken = typeof entry.refreshToken === "string" ? entry.refreshToken : "";
-    if (token !== "" || refreshToken !== "") hadStoredValue = true;
-    if (token !== "") {
-      const ref = refNameOf(config, provider) || DEFAULT_REFS[provider];
-      if ((await migrateOne(ref, token)) === "written") access += 1;
+  /**
+   * The retired JSON store used to sit BELOW the ambient layers. Copying its
+   * token into the new authoritative file would invert that precedence, so a
+   * JSON value is skipped when the environment (or a `.env`) already supplies
+   * that reference. The DSH YAML source did not have that ordering, so it is
+   * copied first and wins a conflict.
+   */
+  const ambientSupplies = async (ref: string): Promise<boolean> => {
+    if (typeof process.env[ref] === "string" && process.env[ref] !== "") return true;
+    for (const envPath of [projectEnvPath(), userEnvPath(), legacyDshEnvPath()]) {
+      const env = await readEnv(envPath);
+      const value = env?.get(ref);
+      if (value !== undefined && value !== "") return true;
     }
-    if (refreshToken !== "") {
-      const ref = refreshRefNameOf(config, provider) || DEFAULT_REFRESH_REFS[provider];
-      if ((await migrateOne(ref, refreshToken)) === "written") refresh += 1;
+    return false;
+  };
+
+  // The DSH file is the newer of the two legacy sources, so it wins a conflict.
+  // Copy ONLY references this connector's aliases/refresh/client-secret config
+  // names; an unrelated credential in the shared vault stays out of Paseo.
+  for (const [ref, value] of legacyDsh) {
+    if (wanted.has(ref)) add(ref, value);
+  }
+
+  if (parsed !== undefined) {
+    for (const provider of PROVIDERS) {
+      const entry = parsed[provider];
+      if (entry === null || entry === undefined) continue;
+      const token = typeof entry.token === "string" ? entry.token : "";
+      const refreshToken = typeof entry.refreshToken === "string" ? entry.refreshToken : "";
+      const tokenRef = refNameOf(config, provider) || DEFAULT_REFS[provider];
+      const refreshRef = refreshRefNameOf(config, provider) || DEFAULT_REFRESH_REFS[provider];
+      if (token !== "" && wanted.has(tokenRef) && !(await ambientSupplies(tokenRef))) add(tokenRef, token);
+      if (refreshToken !== "" && wanted.has(refreshRef) && !(await ambientSupplies(refreshRef))) {
+        add(refreshRef, refreshToken);
+      }
     }
   }
 
-  let removedLegacy = false;
-  if (complete && hadStoredValue) {
-    try {
-      await unlink(legacyStorePath());
-      removedLegacy = true;
-    } catch {
-      removedLegacy = false;
-    }
+  if (refs.size === 0) return { access: 0, refresh: 0, removedLegacy: false };
+  try {
+    await writeManagedRefs(refs, "");
+  } catch {
+    return { access: 0, refresh: 0, removedLegacy: false };
   }
-  return { access, refresh, removedLegacy };
+  return { access, refresh, removedLegacy: false };
 }

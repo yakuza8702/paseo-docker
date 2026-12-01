@@ -7,3 +7,6 @@ node_modules/
 **/node_modules/
 *.log
 .DS_Store
+
+# Plugin UI test build
+**/.selftest-build/

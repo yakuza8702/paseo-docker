@@ -21,13 +21,22 @@ async function home() {
 }
 
 function setEnv(homeDir, extra = {}) {
-  process.env.DSH_HOME = homeDir;
+  process.env.DSH_HOME = path.join(homeDir, "dsh-home");
   process.env.PASEO_HOME = path.join(homeDir, "paseo-home");
   for (const [key, value] of Object.entries(extra)) process.env[key] = value;
 }
 
 async function writeStore(homeDir, body) {
+  await mkdir(path.join(homeDir, "paseo-home"), { recursive: true, mode: 0o700 });
   await writeFile(storePath(), body, { mode: 0o600 });
+}
+
+async function writeLegacyDsh(homeDir, body) {
+  const dir = path.join(homeDir, "dsh-home");
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, ".credentials.yaml");
+  await writeFile(file, body, { mode: 0o600 });
+  return file;
 }
 
 async function writeLegacy(homeDir, value) {
@@ -74,7 +83,8 @@ test("resolves file, env, project-env and user-env in that order", async () => {
   const dir = await home();
   setEnv(dir, { CONNECTOR_TEST_REF: "from-env" });
   await writeStore(dir, "refs:\n  CONNECTOR_TEST_REF: 'from-file'\n");
-  await writeFile(path.join(dir, ".env"), "CONNECTOR_PROJECT_ONLY=user-wins\nCONNECTOR_USER_ONLY=user-only\n", {
+  await mkdir(path.join(dir, "paseo-home"), { recursive: true, mode: 0o700 });
+  await writeFile(path.join(dir, "paseo-home", ".env"), "CONNECTOR_PROJECT_ONLY=user-wins\nCONNECTOR_USER_ONLY=user-only\n", {
     mode: 0o600,
   });
   const project = path.join(dir, "project");
@@ -148,17 +158,49 @@ test("migration preserves a legacy value when a different ambient value wins", a
   delete process.env.GITHUB_TOKEN;
 });
 
-test("migration moves an unmatched legacy value and removes the old file", async () => {
+test("migration copies an unmatched legacy value and preserves the old file", async () => {
   const dir = await home();
   setEnv(dir);
   const legacy = await writeLegacy(dir, {
     github: { token: "only-copy", refreshToken: "refresh-copy" },
   });
   const result = await migrateLegacyCredentials();
-  assert.equal(result.removedLegacy, true);
-  assert.equal(await exists(legacy), false);
+  assert.equal(result.removedLegacy, false);
+  assert.equal(await exists(legacy), true);
   assert.equal((await describeCredential("GITHUB_TOKEN")).resolved, true);
   assert.equal((await describeCredential("GITHUB_REFRESH_TOKEN")).resolved, true);
+});
+
+test("migration copies only configured references from the old DSH document", async () => {
+  const dir = await home();
+  setEnv(dir);
+  await writeLegacyDsh(dir, [
+    "refs:",
+    "  GITHUB_TOKEN: 'from-dsh'",
+    "  UNRELATED_SECRET: 'do-not-copy'",
+    "",
+  ].join("\n"));
+  const result = await migrateLegacyCredentials({
+    github: { defaultAlias: "default", credentialRef: "GITHUB_TOKEN", aliases: {}, refreshCredentialRef: "GITHUB_REFRESH_TOKEN", refreshAliases: {} },
+  });
+  assert.equal(result.access, 1);
+  const raw = await readFile(storePath(), "utf8");
+  assert.match(raw, /GITHUB_TOKEN: 'from-dsh'/);
+  assert.doesNotMatch(raw, /UNRELATED_SECRET/);
+});
+
+test("a migrated logout survives migration being retried after re-init", async () => {
+  const dir = await home();
+  setEnv(dir);
+  await writeLegacyDsh(dir, "refs:\n  GITHUB_TOKEN: 'legacy-token'\n");
+  await migrateLegacyCredentials();
+  assert.equal((await describeCredential("GITHUB_TOKEN")).resolved, true);
+  await unsetSecret("GITHUB_TOKEN");
+  assert.equal((await describeCredential("GITHUB_TOKEN")).resolved, false);
+  // Re-init migration must not re-copy the old file now that the Paseo store exists.
+  await migrateLegacyCredentials();
+  assert.equal((await describeCredential("GITHUB_TOKEN")).resolved, false);
+  assert.match(await readFile(storePath(), "utf8"), /^refs:$/m);
 });
 
 test("migration fails closed when the managed document is unreadable", async () => {
@@ -211,4 +253,33 @@ test("settings defaults are complete and the v1 migration preserves public value
   assert.equal(migrated.giteaClientSecret, "legacy-secret");
   assert.equal(migrated.giteaCallbackOrigin, "https://paseo.example.com");
   assert.equal(migrated.oauthPort, 53682);
+  assert.equal(migrated.giteaCallbackStyle, "legacy");
+  assert.equal(migrated.cloudflareCallbackStyle, "legacy");
+});
+
+test("v2 to v3 materializes the shared callback origin and keeps legacy paths", async () => {
+  const { connectorSettings } = await import("../shared/settings.ts");
+  const migrated = connectorSettings.schema.parse(connectorSettings.migrate({
+    oauthCallbackOrigin: "https://shared.example.com",
+    giteaCallbackOrigin: "",
+    cloudflareCallbackOrigin: "https://cloud.example.com",
+    oauthPort: 60000,
+  }, 2));
+  assert.equal(migrated.giteaCallbackOrigin, "https://shared.example.com");
+  assert.equal(migrated.cloudflareCallbackOrigin, "https://cloud.example.com");
+  assert.equal(migrated.giteaCallbackStyle, "legacy");
+  assert.equal(migrated.cloudflareCallbackStyle, "legacy");
+
+  const loopback = connectorSettings.schema.parse(connectorSettings.migrate({
+    oauthCallbackOrigin: "",
+    giteaCallbackOrigin: "",
+    cloudflareCallbackOrigin: "",
+    oauthPort: 61000,
+  }, 2));
+  assert.equal(loopback.giteaCallbackOrigin, "http://127.0.0.1:61000");
+  assert.equal(loopback.cloudflareCallbackOrigin, "http://127.0.0.1:61000");
+  assert.equal(
+    `${loopback.giteaCallbackOrigin}/oauth/callback/gitea`,
+    "http://127.0.0.1:61000/oauth/callback/gitea",
+  );
 });

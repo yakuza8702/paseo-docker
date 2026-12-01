@@ -14,13 +14,16 @@
     "@getpaseo/plugin": "0.18.2",
     "@types/node": "^22.10.0",
     "@types/react": "~19.2.0",
+    "esbuild": "^0.28.2",
     "react": "19.1.0",
     "react-native": "0.81.5",
+    "react-test-renderer": "^19.1.0",
     "typescript": "^5.9.3",
     "zod": "^4.4.3"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test selftest/*.test.mjs"
+    "test": "node --experimental-strip-types --test selftest/credentials.test.mjs selftest/parity.test.mjs selftest/callbacks.test.mjs && npm run test:ui",
+    "test:ui": "esbuild client/ConnectorScreen.tsx --bundle --platform=node --format=cjs --outfile=.selftest-build/ConnectorScreen.cjs --external:@getpaseo/plugin --external:@getpaseo/plugin/client --external:@getpaseo/plugin/client/ui --external:react --external:react/jsx-runtime --external:react-native && esbuild server/oauth.ts --bundle --platform=node --format=cjs --outfile=.selftest-build/oauth.cjs --external:@getpaseo/plugin && node --test selftest/ui.test.mjs selftest/oauth.test.mjs"
   }
 }

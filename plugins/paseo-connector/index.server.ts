@@ -23,6 +23,7 @@ import {
   connectorLoginPollRpc,
   connectorLoginStartRpc,
   connectorLogoutRpc,
+  connectorSecretSetRpc,
   connectorStatusRpc,
   connectorTestRpc,
 } from "./shared/contracts";
@@ -63,10 +64,13 @@ import {
   beginGithubWatch,
   beginRedirect,
   callbackBase,
+  callbackStyleOf,
   callbackUrlFor,
   completeRedirect,
+  redirectUriForAttempt,
   ensureCallbackServer,
   resultOf,
+  stopCallbackServer,
   watchStatus,
 } from "./server/oauth";
 
@@ -208,7 +212,7 @@ export default function contribute(server: PluginServerContext) {
     title: "Connector status",
     description:
       "READ ✓ First call: per alias the credential reference NAME, whether it resolves and from which source, " +
-      "token liveness, and the DSH credential document path. Never a token. Pass liveness:false to skip the " +
+      "token liveness, and the Paseo credential document path. Never a token. Pass liveness:false to skip the " +
       "network probes.",
     input: z.object({
       provider: z.enum(["github", "gitea", "cloudflare"]).optional(),
@@ -229,14 +233,14 @@ export default function contribute(server: PluginServerContext) {
         for (const row of provider.aliases) {
           const state = row.resolved
             ? `resolved${row.source ? ` (${row.source})` : ""}${row.liveness ? ` · ${row.liveness.state}` : ""}`
-            : "not resolved — store this credential in DSH";
+            : "not resolved — store this credential in Paseo";
           lines.push(
             `${provider.id} · ${row.alias} · ref ${row.credentialRef || "(none set)"} · ${state}`,
           );
         }
       }
       lines.push("the credential value is managed outside this plugin; only reference names are stored here");
-      lines.push(`DSH credential document: ${storePath()}`);
+      lines.push(`Paseo credential document: ${storePath()}`);
       return { text: lines.join("\n"), structuredContent: { providers, storePath: storePath() } };
     },
   });
@@ -474,6 +478,8 @@ export default function contribute(server: PluginServerContext) {
     const watch = watchStatus("github");
     const secretRef = clientSecretRefName(current);
     const secretState = await describeCredential(secretRef);
+    const legacySecret = current.giteaClientSecret.trim();
+    const legacyResolved = legacySecret === "" ? undefined : await resolveSecret(secretRef);
     return {
       providers,
       tools: TOOL_NAMES,
@@ -481,10 +487,32 @@ export default function contribute(server: PluginServerContext) {
       storePath: storePath(),
       settings: {
         giteaBaseUrl: giteaBaseUrl(current),
+        githubClientId: effectiveGithubClientId(current),
+        giteaClientId: effectiveGiteaClientId(current),
+        cloudflareClientId: effectiveCloudflareClientId(current),
         githubClientIdConfigured: effectiveGithubClientId(current) !== "",
         giteaClientIdConfigured: effectiveGiteaClientId(current) !== "",
         cloudflareClientIdConfigured: effectiveCloudflareClientId(current) !== "",
         giteaClientSecretConfigured: secretState.resolved,
+        legacyGiteaClientSecretMatchesRef: legacySecret !== "" && legacyResolved === legacySecret,
+        giteaCallbackOrigin: current.giteaCallbackOrigin,
+        cloudflareCallbackOrigin: current.cloudflareCallbackOrigin,
+        giteaCallbackStyle: current.giteaCallbackStyle,
+        cloudflareCallbackStyle: current.cloudflareCallbackStyle,
+        callback: {
+          gitea: {
+            origin: callbackBase(current, "gitea"),
+            uri: callbackUrlFor(current, "gitea"),
+            style: callbackStyleOf(current, "gitea"),
+            configured: current.giteaCallbackOrigin.trim() !== "",
+          },
+          cloudflare: {
+            origin: callbackBase(current, "cloudflare"),
+            uri: callbackUrlFor(current, "cloudflare"),
+            style: callbackStyleOf(current, "cloudflare"),
+            configured: current.cloudflareCallbackOrigin.trim() !== "",
+          },
+        },
       },
       pendingLogin: watch
         ? {
@@ -499,7 +527,7 @@ export default function contribute(server: PluginServerContext) {
     };
   });
 
-  server.handle(connectorLoginStartRpc, async ({ provider, alias }) => {
+  server.handle(connectorLoginStartRpc, async ({ provider, alias, redirectOrigin, callbackStyle }) => {
     const current = await values();
     forgetRefreshState(provider, aliasNameOf(current, provider, alias));
     if (provider === "github") {
@@ -526,12 +554,12 @@ export default function contribute(server: PluginServerContext) {
         if ((await resolveSecret(secretRef)) === undefined) {
           return {
             mode: "error" as const,
-            message: `The Gitea client secret reference ${secretRef} does not resolve. Store it in DSH credentials, the environment, or a .env first.`,
+            message: `The Gitea client secret reference ${secretRef} does not resolve. Store it in Paseo credentials, the environment, or a .env first.`,
           };
         }
       }
       await ensureCallbackServer(current.oauthPort, values);
-      const redirectUri = callbackUrlFor(current, provider);
+      const redirectUri = redirectUriForAttempt(current, provider, redirectOrigin, callbackStyle);
       const { authorizeUrl } = beginRedirect(current, provider, redirectUri, alias);
       return { mode: "redirect" as const, authorizeUrl, redirectUri };
     } catch (error) {
@@ -550,12 +578,20 @@ export default function contribute(server: PluginServerContext) {
     return { status: "pending" as const, message: "Waiting for the browser to come back…", login: null };
   });
 
-  server.handle(connectorLoginCompleteRpc, async ({ provider, code }) => {
+  server.handle(connectorLoginCompleteRpc, async ({ provider, code, state }) => {
     if (provider === "github") {
       return { ok: false, message: "GitHub uses the device flow; poll it instead." };
     }
     const current = await values();
-    return completeRedirect(current, provider, code.trim());
+    return completeRedirect(current, provider, code.trim(), state ?? "");
+  });
+
+  server.handle(connectorSecretSetRpc, async ({ provider, secret }) => {
+    if (provider !== "gitea") throw new Error("only the Gitea client secret is stored this way");
+    const current = await values();
+    const credentialRef = clientSecretRefName(current);
+    await setSecret(credentialRef, secret);
+    return { ok: true, credentialRef };
   });
 
   server.handle(connectorTestRpc, async ({ provider, alias }) => {
@@ -581,5 +617,11 @@ export default function contribute(server: PluginServerContext) {
     };
   });
 
-  return () => {};
+  // Run the one-time store migration and start the callback listener at plugin
+  // load, not only when the first page/tool call arrives.
+  void ensureReady();
+
+  return () => {
+    void stopCallbackServer();
+  };
 }

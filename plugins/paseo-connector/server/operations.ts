@@ -237,7 +237,7 @@ export async function resolveProvider(
   const token = await resolveSecret(credentialRef, projectDir);
   if (token === undefined) {
     const error = new Error(
-      `credential reference ${credentialRef} does not resolve; store that credential in DSH (or point alias "${target}" at another reference)`,
+      `credential reference ${credentialRef} does not resolve; store that credential in Paseo (or point alias "${target}" at another reference)`,
     );
     (error as Error & { code?: string }).code = "CONNECTOR_NO_TOKEN";
     throw error;

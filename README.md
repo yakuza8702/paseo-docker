@@ -230,16 +230,16 @@ docker exec -u 1000 paseo paseo plugin ls --json
 
 ## Connector plugin (first-party port)
 
-`plugins/paseo-connector/` is a Paseo plugin, not a DSH bundle. It ports the
-DSH connector's **reference-only** model and its status page, and it is what
-makes the tools usable by **any** agent in Paseo, not only DSH agents.
+`plugins/paseo-connector/` is a Paseo plugin. It implements the upstream
+connector's **reference-only** model and status page, and makes the tools usable
+by **any** agent in Paseo:
 
-| DSH construct | Paseo construct |
+| Upstream construct | Paseo construct |
 | --- | --- |
-| `ctx.tool(...)` global registry | `defineAgentTool` + `agent.open.before` |
-| `/api/connector` host routes | `server.handle(<defineRpc>)` |
-| `$DSH_HOME/.credentials.yaml` refs | same YAML references, resolved per call |
-| sidebar page in the client bundle | `client.addSidebarHeaderItem` + `client.addScreen` |
+| global tool registry | `defineAgentTool` + `agent.open.before` |
+| host HTTP routes | `server.handle(<defineRpc>)` |
+| credential references | Paseo references, resolved per call |
+| sidebar page | `client.addSidebarHeaderItem` + `client.addScreen` |
 
 **The page stores reference names only.** Each provider alias names a credential
 reference (`GITHUB_TOKEN`); the value is resolved when a tool or Test connection
@@ -248,32 +248,63 @@ shows `default → GITHUB_TOKEN`, a resolved badge, `auto-renew on/off` (whether
 the refresh reference resolves), and the source layer (`file`, `env`,
 `user-env`, `project-env`). The Gitea card also has the Base URL form.
 
-Resolution order, matching DSH:
+Resolution order:
 
-1. `$DSH_HOME/.credentials.yaml` under `refs:` (default `~/.dsh/.credentials.yaml`)
+1. `$PASEO_HOME/.credential.yaml` under `refs:` (default
+   `/home/paseo/.paseo/.credential.yaml`)
 2. the daemon process environment
 3. `.env` in the calling agent's working directory (`project-env`)
-4. `$DSH_HOME/.env` (`user-env`)
+4. `$PASEO_HOME/.env` (`user-env`)
 
 Writes are atomic and `0600`; unrelated top-level sections of the YAML document
 are preserved. A read error other than `ENOENT` makes a write fail closed rather
 than replacing the document with an empty store.
 
-**Login is OAuth for every provider; no token is typed anywhere.** GitHub uses
-the device flow, Cloudflare an authorization-code + PKCE flow (public client, no
-secret), and Gitea an authorization-code flow whose client secret is itself a
-credential reference (`GITEA_CLIENT_SECRET`). A completed login writes the access
-token and, when issued, the refresh token into the YAML document through the two
-references the alias already names. Logout removes both references and abandons
-any pending flow.
+The previous upstream document (`$DSH_HOME/.credentials.yaml`) and the first Paseo
+port's `plugin-connector/credentials.json` are copied **once**, only for the
+references this connector's aliases, refresh references and client-secret
+references actually name. The old files are left untouched. The Paseo document
+is authoritative as soon as it exists, so a Logout is not undone by a later
+restart or migration pass. If the new document already exists, no legacy source
+is read.
 
-The old Paseo port kept raw tokens in
-`paseo-home/.paseo/plugin-connector/credentials.json`. On first start the plugin
-moves those values into the reference document and removes the old file **only
-when every value was represented exactly**. If a newer managed or ambient value
-differs, the legacy file is kept so no credential is silently lost. The old
-`giteaClientSecret` setting is moved to its reference and the Connector page
-clears the settings copy once the reference resolves.
+**Login opens setup before authorization.** For each provider the panel shows the
+saved public Client ID with **Edit**, the exact callback URI and an editable
+callback origin. Gitea additionally has a write-only application client-secret
+field with **Show/Hide**, **Save secret**, and **Saved — a client secret is
+stored.** / **Replace** states. The secret is sent once through its credential
+reference, never returned, logged, or echoed. GitHub keeps the device flow;
+Cloudflare keeps the public PKCE flow with no client secret.
+
+The callback path is selectable per provider:
+
+- **Legacy** — `/oauth/callback/<provider>`, served by the Paseo app and also
+  answered by the listener on port **53682**. Existing v2 installations are
+  migrated to this path with their old callback origin materialized (including
+  the loopback listener URI when no origin was saved), so their registered OAuth
+  apps keep working.
+- **API** — `/api/connector/oauth/<provider>/callback`, the upstream-compatible
+  path. A listener-only install may use it directly; on a page origin the reverse
+  proxy must forward that path to port 53682.
+- **Auto** — API path on the listener origin, legacy path when a page or saved
+  origin is configured.
+
+On web, the setup panel derives the origin from the current tab, sends it only for
+that login attempt, and defaults to the app-served legacy callback because
+Paseo's daemon reserves `/api`. Clearing a saved origin therefore returns to the
+tab-derived URI; native/no-tab clients fall back to the listener. A saved origin
+always wins.
+
+The setup panel displays the exact URI that the authorize request will send, and
+the listener and the app callback helper both accept either path. Both callbacks
+validate the one-time `state`; a manual visit or a wrong-provider callback does
+not change an active login result.
+
+A completed login writes the access token and, when issued, the refresh token
+through the two references the alias already names. Logout removes both
+references and abandons any pending flow. A 401 triggers one refresh attempt
+with the refresh reference and one retry; a plain 403 means the granted scope is
+insufficient.
 
 **Agent tools** (attached to every session Paseo opens, whatever the provider):
 
@@ -289,18 +320,17 @@ clears the settings copy once the reference resolves.
 Every description still opens with `READ ✓` or `WRITE ⚠`, so a model that reads
 only the description knows whether a call mutates anything.
 
-The page mirrors the DSH status surface: provider cards, aliases, the reference
-editor (`Set reference` / `Reference`), Test connection, Logout, and the Gitea
-Base URL form. It renders loading, busy, disabled, resolved, unresolved, expired
-and error states. `Logout` asks for confirmation; a value that still resolves
-from an environment layer is reported as such instead of pretending it is gone.
+The page shows provider cards, aliases, the reference editor (`Set reference` /
+`Reference`), Test connection, Logout, and the Gitea Base URL form. It renders
+loading, busy, disabled, resolved, unresolved, expired and error states.
+`Logout` asks for confirmation; a value that still resolves from an environment
+layer is reported as such instead of pretending it is gone.
 
 GitHub's device flow needs no callback. The two redirect flows land on a listener
-the plugin starts itself on port **53682** (published in `docker-compose.yml`);
-set **Callback origin** when the daemon sits behind a proxy, and register
-`<callback origin>/oauth/callback/cloudflare` or `…/gitea` on the provider's OAuth
-app. If a redirect cannot reach the daemon, paste the `code` from the callback
-URL into "Finish".
+the plugin starts itself on port **53682** (published in `docker-compose.yml`) and
+on the Paseo app's legacy callback path. Use the callback URI shown in the setup
+panel; if a redirect cannot reach the daemon, paste the full callback URL
+(containing `code` and `state`) into **Finish**.
 
 Two behaviours worth knowing:
 
