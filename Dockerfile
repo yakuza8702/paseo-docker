@@ -295,7 +295,8 @@ RUN set -eu; \
     npm ci --omit=dev --omit=optional --no-audit --no-fund; \
     node scripts/patch-ssh2.cjs; \
     cd /; \
-    chmod -R a+rX /opt/paseo-plugins
+    chmod -R a+rX /opt/paseo-plugins; \
+    chown -R 1000:1000 /opt/paseo-plugins
 
 # ---------------------------------------------------------------------------
 # Verification
