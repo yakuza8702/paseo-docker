@@ -1,0 +1,9 @@
+{
+  "id": "paseo-omniroute-search",
+  "name": "OmniRoute Web Search",
+  "description": "Six OmniRoute tools with provider-balanced web search, paged page fetch, rerank, embedding ranking and a quota report, plus the same settings card on Paseo.",
+  "requirements": {
+    "paseo": ">=0.18.2"
+  },
+  "media": []
+}
