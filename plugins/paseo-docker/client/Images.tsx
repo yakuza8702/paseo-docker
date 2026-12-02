@@ -1,8 +1,9 @@
 /** Images: list, detail, pull progress, remove and prune. */
 
 import { useRpc, useSubscription } from '@getpaseo/plugin/client'
+import { ScrollView } from '@getpaseo/plugin/client/ui'
 import { useEffect, useRef, useState } from 'react'
-import { Pressable, ScrollView, Text, View } from 'react-native'
+import { Pressable, Text, View } from 'react-native'
 
 import { imageInspectRpc, imagePruneRpc, imageRemoveRpc, pullWatch } from '../shared/contracts'
 import type { ImageDetail, ImageHistoryEntry, ImageSummary } from '../shared/types'
@@ -112,45 +113,47 @@ export function ImagesView({ theme, target, allowMutations, generation, onChange
 
   if (selected !== null) {
     return (
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10 }}>
-        <Card theme={theme}>
-          <Row wrap>
-            <Btn theme={theme} label="Back" icon="arrow-left" onPress={() => setSelected(null)} compact />
-            <Label theme={theme}>{selected.reference}</Label>
-            <Badge theme={theme} text={selected.shortId} tone="neutral" />
-            {allowMutations ? <Btn theme={theme} label="Remove" icon="trash-2" variant="danger" compact onPress={() => setConfirm({ kind: 'remove', ref: selected.reference })} /> : null}
-          </Row>
-          {error === null ? null : <Banner theme={theme} tone="bad">{error}</Banner>}
-        </Card>
-        {detail === null ? <Spinner theme={theme} /> : (
-          <>
-            <Card theme={theme}>
-              <Label theme={theme}>Overview</Label>
-              <Field theme={theme} name="ID" value={detail.detail.id} mono />
-              <Field theme={theme} name="Size" value={formatBytes(detail.detail.size)} />
-              <Field theme={theme} name="Virtual size" value={formatBytes(detail.detail.virtualSize)} />
-              <Field theme={theme} name="Created" value={dateText(detail.detail.created)} />
-              <Field theme={theme} name="Platform" value={`${detail.detail.os}/${detail.detail.architecture}`} />
-              <Field theme={theme} name="Layers" value={String(detail.detail.layerCount)} />
-              <Field theme={theme} name="Layer IDs" value={detail.detail.layers.slice(0, 6).map(layer => layer.replace(/^sha256:/, '').slice(0, 12)).join(', ')} mono />
-              <Field theme={theme} name="Entrypoint" value={detail.detail.entrypoint} mono />
-              <Field theme={theme} name="Command" value={detail.detail.command} mono />
-              <Field theme={theme} name="Exposed" value={detail.detail.exposedPorts.join(', ')} mono />
-              <Field theme={theme} name="Digest" value={detail.detail.repoDigests.join(', ')} mono />
-              <Field theme={theme} name="Tags" value={detail.detail.repoTags.join(', ')} mono />
-            </Card>
-            <Card theme={theme}>
-              <Label theme={theme}>Build history</Label>
-              {detail.history.length === 0 ? <Body theme={theme} muted>No build history.</Body> : detail.history.map((entry, index) => (
-                <Row key={index} align="flex-start">
-                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, width: 96 }}>{entry.sizeText}</Text>
-                  <Text selectable style={{ color: theme.colors.foreground, fontSize: 11, fontFamily: 'monospace', flex: 1 }}>{entry.createdBy}</Text>
-                </Row>
-              ))}
-              {detail.historyError === null ? null : <Banner theme={theme} tone="warn">{detail.historyError}</Banner>}
-            </Card>
-          </>
-        )}
+      <View style={{ flex: 1, minHeight: 0 }}>
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10 }}>
+          <Card theme={theme}>
+            <Row wrap>
+              <Btn theme={theme} label="Back" icon="arrow-left" onPress={() => setSelected(null)} compact />
+              <Label theme={theme}>{selected.reference}</Label>
+              <Badge theme={theme} text={selected.shortId} tone="neutral" />
+              {allowMutations ? <Btn theme={theme} label="Remove" icon="trash-2" variant="danger" compact onPress={() => setConfirm({ kind: 'remove', ref: selected.reference })} /> : null}
+            </Row>
+            {error === null ? null : <Banner theme={theme} tone="bad">{error}</Banner>}
+          </Card>
+          {detail === null ? <Spinner theme={theme} /> : (
+            <>
+              <Card theme={theme}>
+                <Label theme={theme}>Overview</Label>
+                <Field theme={theme} name="ID" value={detail.detail.id} mono />
+                <Field theme={theme} name="Size" value={formatBytes(detail.detail.size)} />
+                <Field theme={theme} name="Virtual size" value={formatBytes(detail.detail.virtualSize)} />
+                <Field theme={theme} name="Created" value={dateText(detail.detail.created)} />
+                <Field theme={theme} name="Platform" value={`${detail.detail.os}/${detail.detail.architecture}`} />
+                <Field theme={theme} name="Layers" value={String(detail.detail.layerCount)} />
+                <Field theme={theme} name="Layer IDs" value={detail.detail.layers.slice(0, 6).map(layer => layer.replace(/^sha256:/, '').slice(0, 12)).join(', ')} mono />
+                <Field theme={theme} name="Entrypoint" value={detail.detail.entrypoint} mono />
+                <Field theme={theme} name="Command" value={detail.detail.command} mono />
+                <Field theme={theme} name="Exposed" value={detail.detail.exposedPorts.join(', ')} mono />
+                <Field theme={theme} name="Digest" value={detail.detail.repoDigests.join(', ')} mono />
+                <Field theme={theme} name="Tags" value={detail.detail.repoTags.join(', ')} mono />
+              </Card>
+              <Card theme={theme}>
+                <Label theme={theme}>Build history</Label>
+                {detail.history.length === 0 ? <Body theme={theme} muted>No build history.</Body> : detail.history.map((entry, index) => (
+                  <Row key={index} align="flex-start">
+                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, width: 96 }}>{entry.sizeText}</Text>
+                    <Text selectable style={{ color: theme.colors.foreground, fontSize: 11, fontFamily: 'monospace', flex: 1 }}>{entry.createdBy}</Text>
+                  </Row>
+                ))}
+                {detail.historyError === null ? null : <Banner theme={theme} tone="warn">{detail.historyError}</Banner>}
+              </Card>
+            </>
+          )}
+        </ScrollView>
         <ConfirmDialog
           theme={theme}
           open={confirm !== null}
@@ -161,7 +164,7 @@ export function ImagesView({ theme, target, allowMutations, generation, onChange
           onCancel={() => setConfirm(null)}
           onConfirm={() => { void act() }}
         />
-      </ScrollView>
+      </View>
     )
   }
 

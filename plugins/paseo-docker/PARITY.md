@@ -148,7 +148,7 @@ one target. Omitting `target` is allowed only when one target exists.
 | `targets[]` / `hostKeys[]` in settings | `$PASEO_HOME/plugin-paseo-docker/targets.json` (0600) |
 | Credential layer + `env:NAME` | the same `env:NAME` shape resolved from `$PASEO_HOME/.credentials.yaml`, the daemon environment and `$PASEO_HOME/.env` |
 | tty connection book | read-only reuse of `$PASEO_HOME/plugin-paseo-ssh/hosts.json` |
-| Right-sidebar tab / dock / modal | `addWorkspacePanel` with `locations:["explorer"]` (right Explorer, editor preserved); sidebar opens one workspace directly or shows a workspace chooser when several are open, via `client.openPanel` with `location:'explorer'`; `addScreen` is the no-workspace fallback. No arbitrary first-workspace choice and no module-global host state. |
+| Right-sidebar tab / dock / modal | The global sidebar entry opens the host's controlled `Modal` (centered dialog on wide layouts, bottom sheet on compact ones) from the mounted sidebar item, so the current view stays underneath and no workspace chooser appears. `addWorkspacePanel` with `locations:["explorer"]` remains the docked right-Explorer route; `addScreen` remains for deep links. No arbitrary first-workspace choice and no module-global host state. |
 | Terminal drawer via tty | Paseo's own terminal tab created with `docker exec -it` (local targets) |
 | Settings card | `addSettingsScreen`, rebuilt as a dense three-column form with inline editable target rows, staged deletes, restored key passphrases and one Save. Only edited/new rows are written; existing names stay fixed. |
 | Loopback HTTP fence + same-origin proof | Paseo authenticated RPCs; no HTTP surface |
@@ -206,6 +206,28 @@ one target. Omitting `target` is allowed only when one target exists.
    escaped. 403/refusal paths are not logged.
 10. **No image builds, `docker push`, Compose orchestration or network/volume
     agent tools** — unchanged from upstream.
+11. **Floating-window geometry**: the wide global window uses the public
+    `react-native` `Modal` as an outer carrier, because the installed host
+    `AdaptiveModalSheet` caps its desktop card at `maxWidth: 520`. The carrier
+    is transparent with no animation, a `min(1180px, viewport - margins)` by
+    `min(820px, viewport - margins)` card and DSH-like 3vh margins (clamped
+    12–32px), backdrop, and its own title / status / refresh / close header.
+    Compact layouts keep the host bottom sheet (65% / 90% snap points), where
+    safe areas and gestures are already correct, and docked panels keep the
+    host surface. Inside the carrier the surface measures its own width, uses
+    DSH's auto-fill `minmax(280px, 1fr)` rule with 12px gaps and 12px insets,
+    and switches the toolbar to a stacked compact form below 720px.
+    `DockerDialog` keeps target selection, confirmations and log selection in
+    an in-frame overlay while floating and delegates to the host SDK `Modal`
+    when docked or compact. The overlay stack closes topmost first on Escape
+    and Android back. Host modals remain outside the RN carrier on purpose:
+    react-native-web portals the carrier to `body` at `z-index: 9999`, while
+    host SDK modals portal into `#overlay-root` at `z-index: 1` (layers
+    10/20/1e4), so nesting host modals inside the RN carrier would hide them.
+12. **Global-window terminals**: the sidebar window is not bound to a
+    workspace, so the Terminal action copies `docker exec -it …` instead of
+    creating a Paseo terminal tab. The docked Explorer panel, agent panel and
+    screen still pass their workspace and create the tab as before.
 
 ## English-only pass
 

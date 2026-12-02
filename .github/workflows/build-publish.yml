@@ -175,6 +175,12 @@ jobs:
           docker exec paseo sh -c 'test "$(stat -c %a /home/paseo/.paseo/plugin-paseo-docker/grants-dind.json)" = 600'
           docker exec paseo sh -c 'test "$(stat -c %a /home/paseo/.paseo/plugin-settings/paseo-docker/preferences.json)" = 600'
 
+          # Compare the entry point and newer dialog source to this checkout.
+          docker exec paseo sha256sum \
+            /opt/paseo-plugins/paseo-docker/index.client.tsx \
+            /opt/paseo-plugins/paseo-docker/client/dialogs.tsx \
+            | sed 's|  /opt/paseo-plugins/|  plugins/|' | sha256sum -c -
+
           # The bundled plugin must be installed AND running, using the exact
           # id/slug/installation identity parsing as the entrypoint's
           # plugin_is_installed/plugin_status helpers.
@@ -186,7 +192,7 @@ jobs:
                 | map(select((.id? == $src) or (.id? == $slug)
                     or (.installation?.identity?.registry?.id? == $src)
                     or (.installation?.identity?.registry?.id? == $slug)))
-                | (.[0].status? // empty) == "running"
+                | any(.[]; .status == "running" and .path == $src)
               ' >/dev/null 2>&1; then
               ready=1
               break

@@ -15,7 +15,7 @@ running daemon is left to the operator.
 
 ## What you get
 
-- A **Docker** sidebar entry that opens a **right Explorer workspace panel** beside Changes, keeping the main editor in place. With several workspaces open it asks which workspace; a full screen is the fallback when none is open.
+- A **Docker** sidebar entry that opens a DSH-sized floating window on wide layouts (up to 1180×820, centered, with its own header and backdrop) and the host's bottom sheet on compact ones, with the current view still underneath. No workspace chooser is involved. A **right Explorer workspace panel** (beside Changes) remains the docked route, and the standalone screen registration stays available for deep links.
 - **Containers** with search, running/all filter, auto refresh, live resource
   usage, logs (follow, filter, level threshold, `.log` / `.md` export), details
   and one-shot exec.

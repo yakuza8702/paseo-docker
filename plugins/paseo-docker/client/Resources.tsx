@@ -1,8 +1,9 @@
 /** Networks and volumes: list, detail, remove and prune. */
 
 import { useRpc } from '@getpaseo/plugin/client'
+import { ScrollView } from '@getpaseo/plugin/client/ui'
 import { useEffect, useState } from 'react'
-import { Pressable, ScrollView, Text, View } from 'react-native'
+import { Pressable, Text, View } from 'react-native'
 
 import { networkInspectRpc, networkPruneRpc, networkRemoveRpc, volumeInspectRpc, volumePruneRpc, volumeRemoveRpc } from '../shared/contracts'
 import type { NetworkDetail, VolumeDetail } from '../shared/types'
@@ -55,33 +56,35 @@ export function NetworksView({ theme, target, allowMutations, generation, onChan
 
   if (selected !== null) {
     return (
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10 }}>
-        <Card theme={theme}>
-          <Row wrap>
-            <Btn theme={theme} label="Back" icon="arrow-left" onPress={() => setSelected(null)} compact />
-            <Label theme={theme}>{selected}</Label>
-            {allowMutations ? <Btn theme={theme} label="Remove" icon="trash-2" variant="danger" compact onPress={() => setConfirm({ kind: 'remove', name: selected })} /> : null}
-          </Row>
-          {error === null ? null : <Banner theme={theme} tone="bad">{error}</Banner>}
-        </Card>
-        {detail === null ? <Spinner theme={theme} /> : (
-          <>
-            <Card theme={theme}>
-              <Field theme={theme} name="ID" value={detail.id} mono />
-              <Field theme={theme} name="Driver" value={detail.driver} />
-              <Field theme={theme} name="Scope" value={detail.scope} />
-              <Field theme={theme} name="Created" value={dateText(detail.created)} />
-              <Field theme={theme} name="Subnets" value={detail.subnets.map(subnet => `${subnet.subnet}${subnet.gateway === '' ? '' : ` via ${subnet.gateway}`}`).join(', ')} mono />
-              <Field theme={theme} name="Flags" value={[detail.internal ? 'internal' : '', detail.attachable ? 'attachable' : '', detail.ingress ? 'ingress' : '', detail.enableIpv6 ? 'ipv6' : ''].filter(Boolean).join(', ')} />
-            </Card>
-            <Card theme={theme}>
-              <Label theme={theme}>Connected containers</Label>
-              {detail.containers.length === 0 ? <Body theme={theme} muted>No containers.</Body> : detail.containers.map(container => (
-                <Field key={container.id} theme={theme} name={container.name} value={`${container.ipv4 || '—'}${container.ipv6 === '' ? '' : ` / ${container.ipv6}`}`} mono />
-              ))}
-            </Card>
-          </>
-        )}
+      <View style={{ flex: 1, minHeight: 0 }}>
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10 }}>
+          <Card theme={theme}>
+            <Row wrap>
+              <Btn theme={theme} label="Back" icon="arrow-left" onPress={() => setSelected(null)} compact />
+              <Label theme={theme}>{selected}</Label>
+              {allowMutations ? <Btn theme={theme} label="Remove" icon="trash-2" variant="danger" compact onPress={() => setConfirm({ kind: 'remove', name: selected })} /> : null}
+            </Row>
+            {error === null ? null : <Banner theme={theme} tone="bad">{error}</Banner>}
+          </Card>
+          {detail === null ? <Spinner theme={theme} /> : (
+            <>
+              <Card theme={theme}>
+                <Field theme={theme} name="ID" value={detail.id} mono />
+                <Field theme={theme} name="Driver" value={detail.driver} />
+                <Field theme={theme} name="Scope" value={detail.scope} />
+                <Field theme={theme} name="Created" value={dateText(detail.created)} />
+                <Field theme={theme} name="Subnets" value={detail.subnets.map(subnet => `${subnet.subnet}${subnet.gateway === '' ? '' : ` via ${subnet.gateway}`}`).join(', ')} mono />
+                <Field theme={theme} name="Flags" value={[detail.internal ? 'internal' : '', detail.attachable ? 'attachable' : '', detail.ingress ? 'ingress' : '', detail.enableIpv6 ? 'ipv6' : ''].filter(Boolean).join(', ')} />
+              </Card>
+              <Card theme={theme}>
+                <Label theme={theme}>Connected containers</Label>
+                {detail.containers.length === 0 ? <Body theme={theme} muted>No containers.</Body> : detail.containers.map(container => (
+                  <Field key={container.id} theme={theme} name={container.name} value={`${container.ipv4 || '—'}${container.ipv6 === '' ? '' : ` / ${container.ipv6}`}`} mono />
+                ))}
+              </Card>
+            </>
+          )}
+        </ScrollView>
         <ConfirmDialog
           theme={theme}
           open={confirm !== null}
@@ -92,7 +95,7 @@ export function NetworksView({ theme, target, allowMutations, generation, onChan
           onCancel={() => setConfirm(null)}
           onConfirm={() => { void act() }}
         />
-      </ScrollView>
+      </View>
     )
   }
 
@@ -186,25 +189,27 @@ export function VolumesView({ theme, target, allowMutations, generation, onChang
 
   if (selected !== null) {
     return (
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10 }}>
-        <Card theme={theme}>
-          <Row wrap>
-            <Btn theme={theme} label="Back" icon="arrow-left" onPress={() => setSelected(null)} compact />
-            <Label theme={theme}>{selected}</Label>
-            {allowMutations ? <Btn theme={theme} label="Remove" icon="trash-2" variant="danger" compact onPress={() => setConfirm({ kind: 'remove', name: selected })} /> : null}
-          </Row>
-          {error === null ? null : <Banner theme={theme} tone="bad">{error}</Banner>}
-        </Card>
-        {detail === null ? <Spinner theme={theme} /> : (
+      <View style={{ flex: 1, minHeight: 0 }}>
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10 }}>
           <Card theme={theme}>
-            <Field theme={theme} name="Driver" value={detail.driver} />
-            <Field theme={theme} name="Scope" value={detail.scope} />
-            <Field theme={theme} name="Mountpoint" value={detail.mountpoint} mono />
-            <Field theme={theme} name="Created" value={dateText(detail.created)} />
-            <Field theme={theme} name="Options" value={JSON.stringify(detail.options)} mono />
-            <Field theme={theme} name="Labels" value={JSON.stringify(detail.labels)} mono />
+            <Row wrap>
+              <Btn theme={theme} label="Back" icon="arrow-left" onPress={() => setSelected(null)} compact />
+              <Label theme={theme}>{selected}</Label>
+              {allowMutations ? <Btn theme={theme} label="Remove" icon="trash-2" variant="danger" compact onPress={() => setConfirm({ kind: 'remove', name: selected })} /> : null}
+            </Row>
+            {error === null ? null : <Banner theme={theme} tone="bad">{error}</Banner>}
           </Card>
-        )}
+          {detail === null ? <Spinner theme={theme} /> : (
+            <Card theme={theme}>
+              <Field theme={theme} name="Driver" value={detail.driver} />
+              <Field theme={theme} name="Scope" value={detail.scope} />
+              <Field theme={theme} name="Mountpoint" value={detail.mountpoint} mono />
+              <Field theme={theme} name="Created" value={dateText(detail.created)} />
+              <Field theme={theme} name="Options" value={JSON.stringify(detail.options)} mono />
+              <Field theme={theme} name="Labels" value={JSON.stringify(detail.labels)} mono />
+            </Card>
+          )}
+        </ScrollView>
         <ConfirmDialog
           theme={theme}
           open={confirm !== null}
@@ -215,7 +220,7 @@ export function VolumesView({ theme, target, allowMutations, generation, onChang
           onCancel={() => setConfirm(null)}
           onConfirm={() => { void act() }}
         />
-      </ScrollView>
+      </View>
     )
   }
 

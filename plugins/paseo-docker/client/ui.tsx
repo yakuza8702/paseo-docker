@@ -1,9 +1,11 @@
 /** Small cross-platform design system for the Docker surfaces. */
 
-import { Icon, Modal, useToast } from '@getpaseo/plugin/client/ui'
+import { Icon, Modal, ScrollView as PaseoScrollView, TextInput as PaseoTextInput, useToast } from '@getpaseo/plugin/client/ui'
 export { Icon, Modal }
 import type { ReactNode } from 'react'
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, Pressable, Text, View } from 'react-native'
+
+import { DockerDialog } from './dialogs'
 
 export interface Theme {
   colors: {
@@ -45,9 +47,9 @@ export function Panel({ theme, children, compact }: { theme: PluginTheme; childr
 
 export function PageScroll({ theme, children }: { theme: PluginTheme; children: ReactNode }) {
   return (
-    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 12, paddingBottom: 32 }}>
+    <PaseoScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 12, paddingBottom: 32 }}>
       {children}
-    </ScrollView>
+    </PaseoScrollView>
   )
 }
 
@@ -177,7 +179,7 @@ export function Input({ theme, value, onChangeText, placeholder, secure = false,
   flex?: number
 }) {
   return (
-    <TextInput
+    <PaseoTextInput
       value={value}
       onChangeText={onChangeText}
       placeholder={placeholder}
@@ -301,7 +303,7 @@ export function ConfirmDialog({ theme, open, title, message, confirmLabel, busy 
 }) {
   if (!open) return null
   return (
-    <Modal open onOpenChange={value => { if (!value) onCancel() }} title={title}>
+    <DockerDialog theme={theme} open title={title} onClose={onCancel}>
       <View style={{ gap: 14 }}>
         <Text style={{ color: theme.colors.foreground, fontSize: 13 }}>{message}</Text>
         <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
@@ -309,7 +311,7 @@ export function ConfirmDialog({ theme, open, title, message, confirmLabel, busy 
           <Btn theme={theme} label={confirmLabel} variant="danger" onPress={onConfirm} disabled={busy} />
         </View>
       </View>
-    </Modal>
+    </DockerDialog>
   )
 }
 

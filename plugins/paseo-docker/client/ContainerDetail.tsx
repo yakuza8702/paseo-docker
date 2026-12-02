@@ -1,8 +1,9 @@
 /** Container details: overview + one-shot exec, logs, and live stats. */
 
 import { useRpc, useSubscription } from '@getpaseo/plugin/client'
+import { ScrollView } from '@getpaseo/plugin/client/ui'
 import { useEffect, useMemo, useState } from 'react'
-import { ScrollView, Text, View } from 'react-native'
+import { Text, View } from 'react-native'
 
 import { execRpc, inspectRpc, statsRpc, statsWatch } from '../shared/contracts'
 import type { ContainerDetail, ContainerStats } from '../shared/types'

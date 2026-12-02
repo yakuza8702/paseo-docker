@@ -1,13 +1,15 @@
 /** Single-container and merged log views, shared by every log path. */
 
 import { usePaseo, useRpc, useSubscription } from '@getpaseo/plugin/client'
-import { copyText } from '@getpaseo/plugin/client/ui'
+import { copyText, ScrollView } from '@getpaseo/plugin/client/ui'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Pressable, ScrollView, Text, View } from 'react-native'
+import { Pressable, Text, View } from 'react-native'
+import type { ScrollView as NativeScrollView } from 'react-native'
 
 import { logsRpc, logsWatch } from '../shared/contracts'
+import { DockerDialog } from './dialogs'
 import type { Theme } from './ui'
-import { Badge, Banner, Body, Btn, Card, Input, Label, Modal, Row, Select } from './ui'
+import { Badge, Banner, Body, Btn, Card, Input, Label, Row, Select } from './ui'
 import { downloadFilename, errorMessage } from './format'
 import { saveTextFile } from './web'
 
@@ -130,7 +132,7 @@ export function LogsView({ theme, sources, title, tailDefault, timestampsDefault
   const [autoRefresh, setAutoRefresh] = useState(true)
   const paseo = usePaseo()
   const loadLogs = useRpc(logsRpc)
-  const scrollRef = useRef<ScrollView | null>(null)
+  const scrollRef = useRef<NativeScrollView | null>(null)
   const retryDelay = useRef(1200)
   const seq = useRef(0)
 
@@ -407,7 +409,7 @@ export function LogsView({ theme, sources, title, tailDefault, timestampsDefault
         ) : null
       ))}
 
-      <Modal open={menuOpen} onOpenChange={setMenuOpen} title="Log selection">
+      <DockerDialog theme={theme} open={menuOpen} title="Log selection" onClose={() => setMenuOpen(false)}>
         <Card theme={theme}>
           <Body theme={theme} muted>{asked?.text.slice(0, 500)}</Body>
           <Body theme={theme} muted>The selection travels with its source, time window and 20 lines of context on each side. The content enters the model context and may contain credentials.</Body>
@@ -417,7 +419,7 @@ export function LogsView({ theme, sources, title, tailDefault, timestampsDefault
             <Btn theme={theme} label="Cancel" onPress={() => setMenuOpen(false)} />
           </Row>
         </Card>
-      </Modal>
+      </DockerDialog>
     </View>
   )
 }
