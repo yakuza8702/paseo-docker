@@ -176,6 +176,19 @@ RUN set -eu; \
     install_npm_cli freebuff       freebuff
 
 # ---------------------------------------------------------------------------
+# Pi and Oh My Pi
+# ---------------------------------------------------------------------------
+# Pi runs on the base image's Node 22. Oh My Pi ships a standalone `omp`
+# binary, which its installer verifies against the upstream checksum.
+RUN set -eu; \
+    export HOME=/root; \
+    export NPM_CONFIG_CACHE=/root/.npm; \
+    npm install -g --ignore-scripts @earendil-works/pi-coding-agent; \
+    curl -fsSL --retry 3 https://omp.sh/install -o /tmp/omp-install.sh; \
+    PI_INSTALL_DIR=/usr/local/bin sh /tmp/omp-install.sh --binary; \
+    rm -f /tmp/omp-install.sh
+
+# ---------------------------------------------------------------------------
 # Agent CLIs from curl installers
 # ---------------------------------------------------------------------------
 # HOME is redirected to /opt/agent-home on purpose: these installers drop
@@ -379,7 +392,7 @@ RUN set -eu; \
     echo "node (daemon) : $(command -v node) $(node --version)"; \
     echo "node24 (dsh)  : /opt/node24/bin/node $(/opt/node24/bin/node --version)"; \
     missing=0; \
-    for bin in claude codex copilot opencode dsh freebuff adb cline gh docker; do \
+    for bin in claude codex copilot opencode dsh freebuff pi omp adb cline gh docker; do \
       path="$(command -v "${bin}" || true)"; \
       if [ -n "${path}" ]; then \
         echo "OK      (required) ${bin} -> ${path}"; \
@@ -409,6 +422,9 @@ CMD []
 WORKDIR /home/paseo/workspace
 EXPOSE 6767
 
-# Last instruction on purpose: the container runs as paseo so directory
-# creation on the volumes never depends on root.
+# Smoke-test both CLIs as the same non-root user the container runs as.
 USER 1000:1000
+RUN set -eu; \
+    export HOME=/home/paseo; \
+    pi --version; \
+    omp --version

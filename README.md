@@ -84,6 +84,8 @@ shell as well as a login shell.
 | MiniMax Code | `mcode` | npm `@minimax-ai/code` | `mcode login` |
 | Qwen Code | `qwen` | npm `@qwen-code/qwen-code` | `qwen` first-run OAuth |
 | Freebuff | `freebuff` | npm `freebuff` | `freebuff` in-CLI login |
+| [Pi](https://pi.dev/) | `pi` | npm `@earendil-works/pi-coding-agent` | `pi` → `/login`, or a provider API key |
+| [Oh My Pi](https://omp.sh/) | `omp` | official standalone installer | `omp` → `/login`, or a provider API key |
 | Antigravity | `agy` | curl installer | `agy` sign-in |
 | Cursor | `agent`, `cursor-agent` | curl installer | `agent login` |
 | Devin | `devin` | curl installer | `devin` |
@@ -100,19 +102,19 @@ shell as well as a login shell.
 | Paseo CLI | `paseo` | Daemon control, `paseo plugin …`, `paseo daemon …`. |
 | Node.js | `node` (v22), `/opt/node24/bin/node` (v24) | Daemon on 22, DSH on 24. |
 
-Print the versions actually baked into the image:
+List the commands available in a login shell:
 
 ```bash
 docker exec paseo bash -lc '
   for b in claude codex copilot opencode cline codebuddy glm-acp-agent grok \
-           kilo mcode qwen freebuff agy agent devin qoder kiro-cli dsh gh adb; do
+           kilo mcode qwen freebuff pi omp agy agent devin qoder kiro-cli dsh gh adb; do
     printf "%-14s %s\n" "$b" "$(command -v $b || echo MISSING)"
   done'
 ```
 
-`claude`, `codex`, `copilot`, `opencode`, `cline`, `freebuff`, `dsh`, `adb` and
-`gh` are hard requirements: the image does not build without them. The rest are
-best-effort and only warn.
+`claude`, `codex`, `copilot`, `opencode`, `cline`, `freebuff`, `pi`, `omp`, `dsh`,
+`adb`, `gh` and `docker` are required by the image build. The build also runs
+`pi --version` and `omp --version` as UID 1000.
 
 ### Logging in
 
@@ -121,6 +123,8 @@ Every CLI runs as the `paseo` user, so exec into the container as uid 1000:
 ```bash
 docker exec -it -u 1000 paseo claude
 docker exec -it -u 1000 paseo gh auth login
+docker exec -it -u 1000 paseo pi
+docker exec -it -u 1000 paseo omp
 ```
 
 ## Terminal shell
@@ -141,6 +145,8 @@ Everything lives in `./paseo-home`, which is the container's `/home/paseo`:
 | --- | --- |
 | Claude Code | `paseo-home/.claude/` |
 | Codex | `paseo-home/.codex/` |
+| Pi | `paseo-home/.pi/agent/` |
+| Oh My Pi | `paseo-home/.omp/` |
 | Copilot, OpenCode, Cline, Qwen, Grok, Kilo, Qoder, Kiro | `paseo-home/.config/` (XDG) |
 | Qoder data, GLM credentials | `paseo-home/.local/` (XDG) |
 | Caches | `paseo-home/.cache/` |
@@ -159,6 +165,7 @@ container cannot touch the image. Install into the volume instead:
 ```bash
 docker exec -it -u 1000 paseo paseo-cli-update @anthropic-ai/claude-code
 docker exec -it -u 1000 paseo paseo-cli-update @openai/codex @github/copilot
+docker exec -it -u 1000 paseo paseo-cli-update --ignore-scripts @earendil-works/pi-coding-agent
 ```
 
 `paseo-cli-update` runs `npm install -g --prefix /home/paseo/.npm-global`, and
@@ -166,7 +173,8 @@ docker exec -it -u 1000 paseo paseo-cli-update @openai/codex @github/copilot
 the one baked into the image. Follow with `docker compose restart paseo` when
 the daemon spawns that CLI.
 
-`dsh` is the exception: it needs Node 24, so update it through that runtime:
+Refresh the bundled `omp` by pulling or rebuilding the image. Update `dsh`
+through its Node 24 runtime:
 
 ```bash
 docker exec -u 0 paseo npm_config_prefix=/opt/node24 \
