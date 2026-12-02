@@ -129,10 +129,6 @@ services:
       - dind-client-certs:/certs/client:ro
     networks:
       - dind-tls
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
     # Loopback by default; see the base DinD overlay.
     ports: !override
       - "127.0.0.1:6767:6767"

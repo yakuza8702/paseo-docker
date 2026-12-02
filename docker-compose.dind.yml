@@ -154,11 +154,6 @@ services:
     ports: !override
       - "127.0.0.1:6767:6767"
       - "127.0.0.1:53682:53682"
-    # The app itself never needs a capability to USE Docker: only a connection.
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
     # read_only is intentionally absent: /opt/paseo-plugins and the GUI-updated
     # CLI paths under /home/paseo must stay writable (see the header).
 
