@@ -181,25 +181,30 @@ jobs:
             /opt/paseo-plugins/paseo-docker/client/dialogs.tsx \
             | sed 's|  /opt/paseo-plugins/|  plugins/|' | sha256sum -c -
 
-          # The bundled plugin must be installed AND running, using the exact
-          # id/slug/installation identity parsing as the entrypoint's
-          # plugin_is_installed/plugin_status helpers.
+          # Check that both bundled plugins are running from the image.
           ready=0
           for i in $(seq 1 90); do
             if docker exec paseo sh -c 'paseo plugin ls --json 2>/dev/null' \
-              | jq -e --arg src "/opt/paseo-plugins/paseo-docker" --arg slug "paseo-docker" '
+              | jq -e '
+                def bundled_running($slug):
+                  ("/opt/paseo-plugins/" + $slug) as $src
+                  | any(.[]; .status == "running" and .path == $src
+                      and ((.id? == $src) or (.id? == $slug)
+                        or (.installation?.identity?.registry?.id? == $src)
+                        or (.installation?.identity?.registry?.id? == $slug)));
                 (if type == "array" then . else [] end)
-                | map(select((.id? == $src) or (.id? == $slug)
-                    or (.installation?.identity?.registry?.id? == $src)
-                    or (.installation?.identity?.registry?.id? == $slug)))
-                | any(.[]; .status == "running" and .path == $src)
+                | bundled_running("paseo-docker") and bundled_running("paseo-omniroute-search")
               ' >/dev/null 2>&1; then
               ready=1
               break
             fi
             sleep 2
           done
-          test "$ready" = "1"
+          if [ "$ready" != "1" ]; then
+            docker exec paseo paseo plugin ls
+            docker compose -f docker-compose.yml -f docker-compose.dind.yml logs --tail 150 paseo
+            exit 1
+          fi
 
           # The actual provisioned switches and grants, not just file presence.
           docker exec paseo sh -c 'jq -e ".values.allowMutations == true and .values.allowExec == true" /home/paseo/.paseo/plugin-settings/paseo-docker/preferences.json'

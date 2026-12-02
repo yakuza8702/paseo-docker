@@ -297,7 +297,7 @@ ENV PATH="/home/paseo/.npm-global/bin:/opt/agent-home/.local/bin:/home/paseo/.lo
     PASEO_LISTEN="0.0.0.0:6767" \
     PASEO_WEB_UI_ENABLED="true" \
     PASEO_PLUGIN_BOOTSTRAP="1" \
-    PASEO_PLUGINS="liuxing7954/dsh-paseo ajma/adb /opt/paseo-plugins/paseo-connector /opt/paseo-plugins/paseo-ssh /opt/paseo-plugins/paseo-docker"
+    PASEO_PLUGINS="liuxing7954/dsh-paseo ajma/adb /opt/paseo-plugins/paseo-connector /opt/paseo-plugins/paseo-ssh /opt/paseo-plugins/paseo-docker /opt/paseo-plugins/paseo-omniroute-search"
 
 # Pre-create the state tree. A bind mount hides it, but an anonymous volume is
 # initialised from these directories, and their ownership is what keeps the
@@ -336,7 +336,7 @@ COPY entrypoint.sh /usr/local/bin/paseo-entrypoint
 RUN chmod 755 /usr/local/bin/paseo-entrypoint
 
 # ---------------------------------------------------------------------------
-# First-party plugins: Connector, SSH and Docker
+# First-party plugins: Connector, SSH, Docker and OmniRoute Web Search
 # ---------------------------------------------------------------------------
 # Directory-source plugins. They are installed by the same bootstrap pass that
 # installs the registry plugins, because Paseo compiles a plugin's client bundle
@@ -350,6 +350,7 @@ RUN chmod 755 /usr/local/bin/paseo-entrypoint
 COPY plugins/paseo-connector /opt/paseo-plugins/paseo-connector
 COPY plugins/paseo-ssh /opt/paseo-plugins/paseo-ssh
 COPY plugins/paseo-docker /opt/paseo-plugins/paseo-docker
+COPY plugins/paseo-omniroute-search /opt/paseo-plugins/paseo-omniroute-search
 
 # Runtime helper for the DinD compose profile: it writes the plugin's real
 # grant and settings files with umask 077 on first start. It is a no-op unless

@@ -209,7 +209,7 @@ The seed merges: unknown keys and existing values survive, and only
 
 ## How the plugins are bootstrapped
 
-Four plugins are bootstrapped:
+The image bootstraps these plugins:
 
 | Plugin | Source | What it adds |
 | --- | --- | --- |
@@ -217,29 +217,30 @@ Four plugins are bootstrapped:
 | `adb` | `ajma/adb` | Android device management |
 | `paseo-connector` | `/opt/paseo-plugins/paseo-connector` | GitHub/Gitea/Cloudflare tools + a **Connector** sidebar page (see below) |
 | `paseo-ssh` | `/opt/paseo-plugins/paseo-ssh` | Remote SSH host inventory, terminals, SFTP, tunnels, cluster commands + six `ssh_*` agent tools (see below) |
+| `paseo-docker` | `/opt/paseo-plugins/paseo-docker` | Docker Explorer and Docker agent tools |
+| `paseo-omniroute-search` | `/opt/paseo-plugins/paseo-omniroute-search` | Web search, page fetch, ranking, and quota tools. Configure the gateway under **Settings → Plugins → OmniRoute Web Search**. |
 
 The Freebuff **terminal plugin** is deliberately not installed — the `freebuff`
 CLI itself is present and can be run from any terminal.
 
 Anything else you install later through **Settings → Plugins** or
 `paseo plugin add` is written to the same volume and persists across restarts
-and rebuilds; `PASEO_PLUGINS` only controls the initial bootstrap set.
+and rebuilds. `PASEO_PLUGINS` controls which plugins startup installs.
 
-Plugins cannot be baked into the image: they live under
-`$PASEO_HOME/plugins/<id>/<uuid>/node_modules/...` and are recorded in
-`config.json`, both of which sit on the `/home/paseo` volume, so anything
-written at build time is hidden by the mount.
+The image ships first-party plugin source under `/opt/paseo-plugins`.
+Paseo records installations in `config.json` on the `/home/paseo` volume
+at startup. Registry plugins are also downloaded into that volume.
 
 On start, `entrypoint.sh`:
 
 1. waits up to 180s for `http://127.0.0.1:6767/api/health`;
-2. reads `paseo plugin ls --json` and, for each entry in `PASEO_PLUGINS`
-   (`liuxing7954/dsh-paseo`, `ajma/adb`, `/opt/paseo-plugins/paseo-connector`, `/opt/paseo-plugins/paseo-ssh`),
+2. reads `paseo plugin ls --json` and, for each entry in `PASEO_PLUGINS`,
    runs `paseo plugin add <source>` only if that plugin ID is absent;
 3. skips `paseo plugin enable` when the plugin already reports `running`;
-4. writes `paseo-home/.paseo/.plugins-bootstrapped` only if every plugin ended
-   up installed. Otherwise it logs the failures and leaves the marker absent,
-   so the next start retries.
+4. records the source list's hash in `paseo-home/.paseo/.plugins-bootstrapped`
+   after installation. A changed list, including a new bundled plugin,
+   triggers another pass on an existing home volume. Installation failures
+   are logged and retried at the next start.
 
 Plugins are installed **after** the daemon is healthy, never with
 `paseo plugin update --all`. To force a re-run:
