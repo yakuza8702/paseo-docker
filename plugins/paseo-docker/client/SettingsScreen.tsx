@@ -380,7 +380,7 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
                 {draft.kind === 'local' ? <Cell label="Host" width="40%"><Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>docker on the machine running the host</Text></Cell> : (
                   <>
                     <Cell label="Connection book" width="22%"><Field theme={theme} value={draft.book} onChangeText={value => updateDraft(index, { book: value })} placeholder="(optional) paseo-ssh alias" /></Cell>
-                    <Cell label="Host" width="16%"><Field theme={theme} value={draft.host} onChangeText={value => updateDraft(index, { host: value })} placeholder="192.168.0.6" /></Cell>
+                    <Cell label="Host" width="16%"><Field theme={theme} value={draft.host} onChangeText={value => updateDraft(index, { host: value })} placeholder="Hostname or IP address" /></Cell>
                     <Cell label="Port" width="8%"><Field theme={theme} value={draft.port} onChangeText={value => updateDraft(index, { port: value })} /></Cell>
                   </>
                 )}
