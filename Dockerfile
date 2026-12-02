@@ -331,6 +331,7 @@ RUN set -eu; \
       'export PATH="/home/paseo/.npm-global/bin:/opt/agent-home/.local/bin:/home/paseo/.local/bin:/opt/android-platform-tools/platform-tools:$PATH"' \
       >> /etc/bash.bashrc
 
+COPY paseo-seccomp.json /usr/local/share/paseo/paseo-seccomp.json
 COPY entrypoint.sh /usr/local/bin/paseo-entrypoint
 RUN chmod 755 /usr/local/bin/paseo-entrypoint
 

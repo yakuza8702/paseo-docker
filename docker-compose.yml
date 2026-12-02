@@ -14,13 +14,19 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: paseo-agents:latest
+    image: ${PASEO_IMAGE:-paseo-agents:latest}
     container_name: paseo
     restart: unless-stopped
 
     # Run as paseo (the uid/gid baked into the base image). Keeping this here
     # makes the volume ownership explicit and matches ./run.sh's chown.
     user: "1000:1000"
+
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./paseo-seccomp.json
 
     ports:
       - "6767:6767"

@@ -40,6 +40,29 @@ and the plugin bootstrap is marker-gated.
 Open **http://127.0.0.1:6767** (or `http://<host-ip>:6767` from another machine
 on the same network).
 
+### Codex sandbox and image updates
+
+Keep `paseo-seccomp.json` beside `docker-compose.yml` on the machine running
+Compose. If a containerized manager deploys the stack, both files must be
+readable inside that manager. The Dockerfile also packages the same profile at
+`/usr/local/share/paseo/paseo-seccomp.json` for reference. Compose reads the
+project copy when it creates the Paseo container.
+
+The profile was tested on Linux/amd64 with unprivileged user namespaces enabled.
+It permits the namespace and mount operations Codex uses to start bubblewrap.
+These permissions apply to all processes in the Paseo container. The example
+runs as UID 1000, drops all capabilities, and enables no-new-privileges.
+
+To use the published image, keep both project files from the matching revision
+and run these commands from their directory. Set `PASEO_IMAGE` in the project's
+`.env` file to persist the image selection across shell sessions.
+
+```bash
+export PASEO_IMAGE=ghcr.io/yakuza8702/paseo-docker:latest
+docker compose pull paseo
+docker compose up -d --no-build paseo
+```
+
 ## What is installed
 
 Everything below is on `PATH` for the `paseo` user and resolves from a plain
