@@ -37,7 +37,7 @@
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
     "postinstall": "node scripts/patch-ssh2.cjs",
     "prepare-native": "node scripts/patch-ssh2.cjs",
-    "test": "node scripts/check-english.mjs && node node_modules/typescript/bin/tsc --noEmit"
+    "test": "node scripts/check-english.mjs && node node_modules/typescript/bin/tsc --noEmit && node node_modules/typescript/bin/tsc -p tsconfig.test.json && node scripts/prepare-selftest.mjs && node --test .selftest-build/tests/*.test.js && node --test tests/settings.test.mjs"
   },
   "license": "Apache-2.0"
 }

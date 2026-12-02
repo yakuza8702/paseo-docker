@@ -300,7 +300,12 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
         <Checkbox theme={theme} checked={limits.allowProxyCommand} label="Allow ProxyCommand for SSH connection-book entries" onPress={() => setLimits({ ...limits, allowProxyCommand: !limits.allowProxyCommand })} />
       </Section>
 
-      <Section theme={theme} title="Capability switches (off by default)">
+      <Section theme={theme} title="Capability switches">
+        {config?.profile === 'dind' ? (
+          <Banner theme={theme} tone="info">
+            DinD profile: the preauthorized grants apply only to the dedicated local engine. SSH targets are hidden and refused; the Docker CLI and endpoint are pinned by the deployment, so the Docker CLI field is ignored here.
+          </Banner>
+        ) : null}
         <View style={{ gap: 8 }}>
           {(['allowMutations', 'allowExec'] as const).map(capability => {
             const grant = grantOf(capability)
@@ -357,7 +362,9 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
                 <Cell label="Name" width="18%"><Field theme={theme} editable={draft.isNew} value={draft.name} onChangeText={value => updateDraft(index, { name: value })} /></Cell>
                 <Cell label="Kind" width="13%">
                   <View style={{ flexDirection: 'row', gap: 5 }}>
-                    {(['local', 'ssh'] as const).map(kind => <Btn key={kind} theme={theme} label={kind === 'local' ? 'Local' : 'SSH host'} compact variant={draft.kind === kind ? 'primary' : 'secondary'} onPress={() => updateDraft(index, { kind })} />)}
+                    {(['local', 'ssh'] as const)
+                      .filter(kind => config?.localOnly !== true || kind === 'local')
+                      .map(kind => <Btn key={kind} theme={theme} label={kind === 'local' ? 'Local' : 'SSH host'} compact variant={draft.kind === kind ? 'primary' : 'secondary'} onPress={() => updateDraft(index, { kind })} />)}
                   </View>
                 </Cell>
                 {draft.kind === 'local' ? <Cell label="Host" width="40%"><Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>docker on the machine running the host</Text></Cell> : (

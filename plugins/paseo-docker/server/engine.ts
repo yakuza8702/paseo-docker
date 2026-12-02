@@ -10,7 +10,20 @@
 import { existsSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 
-import type { DockerSettingsValues } from '../shared/settings'
+/* The settings shape the engine consumes. Kept structural so this module does
+ * not pull the client/server settings package into the unit-test build. */
+export interface EngineSettings {
+  enabled: boolean
+  announceToAgent: boolean
+  dockerBin: string
+  allowMutations: boolean
+  allowExec: boolean
+  execTimeoutSec: number
+  pollIntervalSec: number
+  logTailDefault: number
+  maxOutputKb: number
+  allowProxyCommand: boolean
+}
 import type {
   ActionResult,
   AttentionItem,
@@ -32,9 +45,12 @@ import type {
   VolumeDetail,
   VolumeSummary,
 } from '../shared/types'
+import { DIND_DOCKER_BIN, dindLocalEndpoint } from './dind'
 import { DockerApi, assertBin, assertSince, createRemoteExec, createRunner } from './docker'
+import { assertTargetAllowed, dindProfile, filterTargets } from './scope'
 import type { BookSpec } from './store'
 import {
+  deleteTarget as deleteTargetRecord,
   findLocalTargetName,
   findTarget,
   hostKeyStore,
@@ -42,7 +58,7 @@ import {
   nextLocalTargetName,
   readPaseoBooks,
   resolveSecretValue,
-  saveTarget,
+  saveTarget as saveTargetRecord,
   summarizeTarget,
 } from './store'
 
@@ -56,8 +72,6 @@ export interface ResolvedApi {
   /** Dispose the remote signal binding, when one was created. */
   dispose(): void
 }
-
-export interface EngineSettings extends DockerSettingsValues {}
 
 function loggerFor(engineName: string): { info(message: string): void; warn(message: string): void } {
   return {
@@ -92,7 +106,40 @@ export class DockerEngine {
   /* ------------------------------------------------------------- targets */
 
   targets(): DockerTarget[] {
-    return listTargets()
+    return filterTargets(listTargets())
+  }
+
+  /**
+   * Persist a target. Under the local-only scope an SSH target is refused, and
+   * a local target may not replace a hidden SSH record with the same name.
+   */
+  saveTarget(input: DockerTarget & { clearPassword?: boolean; clearPassphrase?: boolean }): DockerTarget {
+    assertTargetAllowed(input)
+    const existing = findTarget(input.name)
+    if (existing !== undefined) assertTargetAllowed(existing)
+    return saveTargetRecord(input)
+  }
+
+  /** Delete a target; a hidden SSH record is not removable under local-only scope. */
+  deleteTarget(name: string): boolean {
+    const existing = findTarget(name)
+    if (existing !== undefined) assertTargetAllowed(existing)
+    return deleteTargetRecord(name)
+  }
+
+  /**
+   * Ensure a local target exists. Names are reserved from the UNFILTERED store:
+   * a hidden SSH target named `local` must not be overwritten by a new local
+   * record, and must not make `connectLocal` reuse that name.
+   */
+  ensureLocalTarget(): { name: string; created: boolean } {
+    const all = listTargets()
+    const existing = findLocalTargetName(all)
+    if (existing !== undefined) return { name: existing, created: false }
+    const name = nextLocalTargetName(all.map(target => target.name))
+    if (name === undefined) throw new Error('cannot pick a free name for the local target (tried local, local-2 … local-999)')
+    this.saveTarget({ name, kind: 'local', port: 22, auth: 'agent' })
+    return { name, created: true }
   }
 
   books(): Map<string, BookSpec> {
@@ -104,12 +151,17 @@ export class DockerEngine {
     const wanted = name?.trim() ?? ''
     if (wanted === '' || wanted === '*') {
       if (wanted === '*') throw new Error('`*` is only supported by docker_ps and docker_attention')
-      if (targets.length === 1) return targets[0]!
+      if (targets.length === 1) {
+        const only = targets[0]!
+        assertTargetAllowed(only)
+        return only
+      }
       if (targets.length === 0) throw new Error('no Docker targets are configured. Use "Connect local" in the Docker settings screen, or docker_connect_local')
       throw new Error(`several Docker targets are configured; pass one of: ${targets.map(target => target.name).join(', ')}`)
     }
     const target = targets.find(entry => entry.name === wanted)
     if (target === undefined) throw new Error(`unknown Docker target "${wanted}"; available: ${targets.map(entry => entry.name).join(', ')}`)
+    assertTargetAllowed(target)
     return target
   }
 
@@ -168,8 +220,17 @@ export class DockerEngine {
     const resolved = target.kind === 'ssh'
       ? { name: target.name, kind: 'ssh' as const, spec: this.sshSpec(target, books) }
       : { name: target.name, kind: 'local' as const }
-    const runner = createRunner({ target: resolved, remote: this.remote, logger: this.logger, signal })
-    const api = new DockerApi(runner, assertBin(this.current.dockerBin), {
+    const pinnedLocal = target.kind === 'local' && dindProfile()
+    const localPin = pinnedLocal ? dindLocalEndpoint() : undefined
+    const bin = pinnedLocal ? DIND_DOCKER_BIN : assertBin(this.current.dockerBin)
+    const runner = createRunner({
+      target: resolved,
+      remote: this.remote,
+      logger: this.logger,
+      signal,
+      ...(localPin === undefined ? {} : { localPin }),
+    })
+    const api = new DockerApi(runner, bin, {
       timeoutMs: this.current.execTimeoutSec * 1000,
       maxBytes: this.current.maxOutputKb * 1024,
     })
@@ -187,9 +248,11 @@ export class DockerEngine {
     const resolved = this.apiFor(name)
     const result = await resolved.api.probe() as ProbeResult
     if (!result.ok && resolved.target.kind === 'local') {
-      result.error = describeLocalProbeFailure(result.error ?? '', this.current.dockerBin, {
+      const pinnedLocal = dindProfile()
+      const bin = pinnedLocal ? DIND_DOCKER_BIN : this.current.dockerBin
+      result.error = describeLocalProbeFailure(result.error ?? '', bin, {
         timedOut: result.timedOut,
-        alternativeCli: findAlternativeLocalCli(this.current.dockerBin)[0],
+        ...(pinnedLocal ? {} : { alternativeCli: findAlternativeLocalCli(this.current.dockerBin)[0] }),
       })
     }
     return result
@@ -336,16 +399,9 @@ export class DockerEngine {
     serverVersion: string | null
     message: string
   }> {
-    const targets = this.targets()
-    const existing = findLocalTargetName(targets)
-    let name = existing
-    let created = false
-    if (name === undefined) {
-      name = nextLocalTargetName(targets.map(target => target.name))
-      if (name === undefined) throw new Error('cannot pick a free name for the local target (tried local, local-2 … local-999)')
-      saveTarget({ name, kind: 'local', port: 22, auth: 'agent' })
-      created = true
-    }
+    const ensured = this.ensureLocalTarget()
+    const name = ensured.name
+    const created = ensured.created
     let reachable = false
     let serverVersion: string | null = null
     let message: string
@@ -460,4 +516,4 @@ export function describeLocalProbeFailure(
   return raw === '' ? `The Docker CLI (${name}) could not reach the daemon.` : raw
 }
 
-export { findTarget, saveTarget }
+export { findTarget }

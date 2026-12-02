@@ -15,6 +15,10 @@ export const configRpc = defineRpc({
     toolsRegistered: z.array(z.string()),
     storagePath: z.string(),
     sshBookAvailable: z.boolean(),
+    /** `dind` is the preauthorized dedicated-engine profile. */
+    profile: z.enum(['default', 'dind']),
+    /** True when only the local engine may be listed, saved or used. */
+    localOnly: z.boolean(),
     grants: z.object({
       allowMutations: z.any(),
       allowExec: z.any(),

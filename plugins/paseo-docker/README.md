@@ -79,7 +79,9 @@ out-of-band **host grant**:
 The in-place grant is written to
 `$PASEO_HOME/plugin-paseo-docker/grants.json` (mode 0600) and can be revoked in
 the card. A launch-environment grant has no revocation button; remove the
-variable and restart the daemon.
+variable and restart the daemon. In the DinD profile the grant is written to
+`grants-dind.json` instead, and the server only exposes the local engine; see
+the repository root `docker-compose.dind.yml` and `DIND.md`.
 
 Destructive panel actions ask for a second confirmation. `docker rm` and
 `docker image rm` run **without `-f`**; images prune only dangling images;
@@ -140,6 +142,49 @@ configured → `docker_attention` (use `*` when unsure which machine) →
 `docker_ps` → `docker_logs` / `docker_logs_grep` → `docker_inspect` →
 `docker_stats` / `docker_events`.
 
+## DinD profile (dedicated local engine)
+
+The repository root ships `docker-compose.dind.yml`, an opt-in override that
+adds a private Docker-in-Docker engine and points this plugin's local `docker`
+CLI at it over a Unix socket:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dind.yml up -d
+```
+
+The base engine has no published port, no TCP listener and no host Docker
+socket. The app mounts the socket volume read-only and joins the engine's
+named `paseo-dind` group. The optional Sysbox profile is an independent overlay
+that uses scoped mTLS on a private network instead (no published port; 2376
+requires a client certificate) and gives the app only a client-cert volume.
+Both profiles bind the Paseo ports to loopback by default. The app keeps the
+base stack's non-root user, drops all capabilities and sets
+`no-new-privileges`. Its entrypoint provisions the plugin's real contract files
+with `umask 077` on first start (`grants-dind.json` and the plugin settings),
+and `PASEO_DOCKER_DIND=1` makes the server list and resolve only the local
+engine, refuse SSH targets (including replacing or deleting a hidden one), and
+create a missing local target automatically. Local Docker calls are pinned to
+`/usr/bin/docker` with an explicit deployment endpoint; the `dockerBin` setting
+and user Docker contexts cannot redirect them. The grant is profile-specific, so it does not follow the
+same Paseo home into the default profile.
+
+For a privilege-free engine, install Sysbox CE and use the independent
+overlay:
+
+```bash
+# .env: required; the app and engine share dind-tls
+PASEO_DIND_SYSBOX_PASSWORD='change-me'
+docker compose -f docker-compose.yml -f docker-compose.dind-sysbox.yml up -d
+```
+
+The password is required because nested workloads on `dind-tls` can reach the
+app's internal `6767` even with loopback host ports. The engine then runs under
+`sysbox-runc` with `privileged: false`; the app uses scoped mTLS and a
+client-only cert volume. Sysbox is the hardened profile. The privileged base is
+a trusted-workload fallback only: it can expose host devices and the kernel
+attack surface. See `DIND.md` for the purge, trust boundary and residual
+limitations.
+
 ## Limits
 
 - No interactive TTY in `docker_exec`; use the Terminal button or a Paseo
@@ -161,8 +206,10 @@ npm run typecheck
 npm test
 ```
 
-`npm test` runs the English-only gate (raw and decoded `\u` / `\x` escapes) and
-the TypeScript check. No Chinese text ships anywhere in the plugin.
+`npm test` runs the English-only gate (raw and decoded `\u` / `\x` escapes), the
+TypeScript check and the DinD profile tests (server-side scope, profile-specific
+grants, the runtime provisioning helper and the tracked compose files). No
+Chinese text ships anywhere in the plugin.
 
 ## License
 

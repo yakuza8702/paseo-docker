@@ -3,7 +3,13 @@
 # Child image of the official Paseo image: it adds the agent CLIs that the base
 # image does not ship. Everything Paseo itself needs (tini, the supervisor,
 # Node 22) is inherited untouched.
-FROM ghcr.io/getpaseo/paseo:latest
+#
+# PASEO_BASE_IMAGE is overridden by the publish workflow with the resolved
+# digest of ghcr.io/getpaseo/paseo:latest, so the upstream-version tag and the
+# built image refer to the same base revision. The default keeps local builds
+# working.
+ARG PASEO_BASE_IMAGE=ghcr.io/getpaseo/paseo:latest
+FROM ${PASEO_BASE_IMAGE}
 
 # The base image starts as root and its entrypoint drops to `paseo` via gosu.
 # Build steps need root as well (apt, /usr/local, /opt).
@@ -31,8 +37,59 @@ RUN set -eu; \
       python3 \
       make \
       g++ \
-      bash-completion; \
+      bash-completion \
+      passwd; \
     rm -rf /var/lib/apt/lists/*
+
+# ---------------------------------------------------------------------------
+# Docker CLI (the Docker plugin's local driver)
+# ---------------------------------------------------------------------------
+# The plugin shells out to `docker`. The DinD profile points that CLI at a
+# dedicated engine over a private Unix socket; the default profile has no
+# engine and therefore no host socket either. Only the client, Compose and
+# Buildx are installed: the image never contains dockerd and never mounts
+# /var/run/docker.sock.
+RUN set -eu; \
+    . /etc/os-release; \
+    case "${ID}" in \
+      debian|ubuntu) docker_repo="https://download.docker.com/linux/${ID}" ;; \
+      *) echo "FATAL: unsupported base distribution ${ID} for the Docker CLI repository"; exit 1 ;; \
+    esac; \
+    install -m 0755 -d /etc/apt/keyrings; \
+    curl -fsSL --retry 3 "${docker_repo}/gpg" -o /etc/apt/keyrings/docker.asc; \
+    chmod a+r /etc/apt/keyrings/docker.asc; \
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] ${docker_repo} ${VERSION_CODENAME} stable" \
+      > /etc/apt/sources.list.d/docker.list; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      docker-ce-cli \
+      docker-compose-plugin \
+      docker-buildx-plugin; \
+    rm -rf /var/lib/apt/lists/*; \
+    docker --version; \
+    docker compose version; \
+    docker buildx version
+
+# ---------------------------------------------------------------------------
+# Deterministic DinD socket group
+# ---------------------------------------------------------------------------
+# The app creates a NAMED `paseo-dind` group with GID 2375; compose uses
+# group_add: ["paseo-dind"]. The DinD sidecar startup wrapper separately
+# resolves a group at GID 2375 in the engine image (creating one if necessary)
+# and passes that resolved name to dockerd. No side assumes the engine image's
+# `docker` group GID and no numeric --group/group_add is used. A conflicting
+# GID fails this build instead of producing a socket the app cannot open.
+RUN set -eu; \
+    if getent group paseo-dind >/dev/null; then \
+      test "$(getent group paseo-dind | cut -d: -f3)" = "2375"; \
+    elif getent group 2375 >/dev/null; then \
+      echo "FATAL: GID 2375 is already used by group $(getent group 2375 | cut -d: -f1)"; \
+      exit 1; \
+    else \
+      groupadd --gid 2375 paseo-dind; \
+    fi; \
+    usermod --append --groups paseo-dind paseo; \
+    getent group paseo-dind
 
 # ---------------------------------------------------------------------------
 # GitHub CLI (gh)
@@ -240,7 +297,7 @@ ENV PATH="/home/paseo/.npm-global/bin:/opt/agent-home/.local/bin:/home/paseo/.lo
     PASEO_LISTEN="0.0.0.0:6767" \
     PASEO_WEB_UI_ENABLED="true" \
     PASEO_PLUGIN_BOOTSTRAP="1" \
-    PASEO_PLUGINS="liuxing7954/dsh-paseo ajma/adb /opt/paseo-plugins/paseo-connector /opt/paseo-plugins/paseo-ssh"
+    PASEO_PLUGINS="liuxing7954/dsh-paseo ajma/adb /opt/paseo-plugins/paseo-connector /opt/paseo-plugins/paseo-ssh /opt/paseo-plugins/paseo-docker"
 
 # Pre-create the state tree. A bind mount hides it, but an anonymous volume is
 # initialised from these directories, and their ownership is what keeps the
@@ -278,20 +335,32 @@ COPY entrypoint.sh /usr/local/bin/paseo-entrypoint
 RUN chmod 755 /usr/local/bin/paseo-entrypoint
 
 # ---------------------------------------------------------------------------
-# First-party plugins: the Connector and SSH ports
+# First-party plugins: Connector, SSH and Docker
 # ---------------------------------------------------------------------------
 # Directory-source plugins. They are installed by the same bootstrap pass that
 # installs the registry plugins, because Paseo compiles a plugin's client bundle
 # from its directory and caches it under the daemon home.
 #
-# paseo-ssh has a runtime dependency (ssh2). Paseo supplies @getpaseo/plugin and
-# zod, but not ssh2, so install production dependencies in the image. The patch
-# script removes ssh2's two optional native probes, which Paseo's bundler cannot
-# load, and shims CommonJS __dirname for the ESM server bundle.
+# paseo-ssh and paseo-docker have a runtime dependency (ssh2). Paseo supplies
+# @getpaseo/plugin and zod, but not ssh2, so install production dependencies in
+# the image. The patch script removes ssh2's two optional native probes, which
+# Paseo's bundler cannot load, and shims CommonJS __dirname for the ESM server
+# bundle.
 COPY plugins/paseo-connector /opt/paseo-plugins/paseo-connector
 COPY plugins/paseo-ssh /opt/paseo-plugins/paseo-ssh
+COPY plugins/paseo-docker /opt/paseo-plugins/paseo-docker
+
+# Runtime helper for the DinD compose profile: it writes the plugin's real
+# grant and settings files with umask 077 on first start. It is a no-op unless
+# PASEO_DOCKER_DIND is set, and it never overwrites an existing file.
+COPY plugins/paseo-docker/scripts/provision-dind-profile.sh /usr/local/bin/paseo-dind-provision
+RUN chmod 755 /usr/local/bin/paseo-dind-provision
+
 RUN set -eu; \
     cd /opt/paseo-plugins/paseo-ssh; \
+    npm ci --omit=dev --omit=optional --no-audit --no-fund; \
+    node scripts/patch-ssh2.cjs; \
+    cd /opt/paseo-plugins/paseo-docker; \
     npm ci --omit=dev --omit=optional --no-audit --no-fund; \
     node scripts/patch-ssh2.cjs; \
     cd /; \
@@ -308,7 +377,7 @@ RUN set -eu; \
     echo "node (daemon) : $(command -v node) $(node --version)"; \
     echo "node24 (dsh)  : /opt/node24/bin/node $(/opt/node24/bin/node --version)"; \
     missing=0; \
-    for bin in claude codex copilot opencode dsh freebuff adb cline gh; do \
+    for bin in claude codex copilot opencode dsh freebuff adb cline gh docker; do \
       path="$(command -v "${bin}" || true)"; \
       if [ -n "${path}" ]; then \
         echo "OK      (required) ${bin} -> ${path}"; \

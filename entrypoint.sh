@@ -29,6 +29,13 @@ is_truthy() {
   esac
 }
 
+# The bootstrap marker is keyed by the source list, not by "a bootstrap ran
+# once". Adding a bundled plugin to an existing home therefore re-runs the
+# idempotent reconcile instead of being skipped by a stale marker.
+plugins_hash() {
+  printf '%s' "${PASEO_PLUGINS:-}" | sha256sum | awk '{print $1}'
+}
+
 # The stock entrypoint drops to `paseo` before touching the paseo CLI, so we do
 # the same: running `paseo plugin ...` as root would create root-owned files in
 # the state volume and fail to reach the daemon's IPC socket.
@@ -335,8 +342,14 @@ bootstrap_plugins() {
   fi
 
   run_as_paseo mkdir -p "${PASEO_HOME}"
-  run_as_paseo touch "${PASEO_HOME}/.plugins-bootstrapped"
-  log "plugin bootstrap: all plugins installed; wrote ${PASEO_HOME}/.plugins-bootstrapped"
+  local marker hash
+  marker="${PASEO_HOME}/.plugins-bootstrapped"
+  hash="$(plugins_hash)"
+  if ! run_as_paseo sh -c 'printf "%s\n" "$1" > "$2"' sh "${hash}" "${marker}"; then
+    warn "plugin bootstrap: all plugins installed, but the marker ${marker} could not be written; the next start reconciles again"
+    return 0
+  fi
+  log "plugin bootstrap: all plugins installed for this source list; wrote ${marker}"
   return 0
 }
 
@@ -380,6 +393,22 @@ guard_writable_dir "${HOME}/workspace" || exit 1
 # Must happen before the daemon boots: it rewrites config.json on startup.
 ensure_config
 
+# The DinD profile preauthorizes the Docker plugin for its dedicated local
+# engine. Provision its real grant and settings files now, before the plugin
+# process starts. The helper is a no-op unless PASEO_DOCKER_DIND is truthy,
+# never overwrites an existing file, and writes everything with umask 077.
+if is_truthy "${PASEO_DOCKER_DIND:-0}"; then
+  if [ ! -x /usr/local/bin/paseo-dind-provision ]; then
+    err 'PASEO_DOCKER_DIND is set but /usr/local/bin/paseo-dind-provision is missing'
+    exit 1
+  fi
+  log 'provisioning the DinD profile Docker-plugin grants and settings'
+  if ! /usr/local/bin/paseo-dind-provision; then
+    err 'could not provision the DinD profile Docker-plugin contract'
+    exit 1
+  fi
+fi
+
 readonly BASE_ENTRYPOINT='/usr/local/bin/paseo-docker-entrypoint'
 if [ ! -x "${BASE_ENTRYPOINT}" ]; then
   err "${BASE_ENTRYPOINT} is missing; this image must be built FROM ghcr.io/getpaseo/paseo:latest"
@@ -398,14 +427,29 @@ if [ "$#" -gt 0 ]; then
   # there is no daemon to wait for, so a bootstrap would only spin.
   log 'arguments supplied: running them through the base entrypoint, plugin bootstrap skipped'
 elif is_truthy "${PASEO_PLUGIN_BOOTSTRAP:-0}"; then
-  if [ -f "${PASEO_HOME}/.plugins-bootstrapped" ]; then
-    log "plugins already bootstrapped (${PASEO_HOME}/.plugins-bootstrapped present), skipping"
-  elif [ -z "${PASEO_PLUGINS:-}" ]; then
+  # The DinD profile must install the bundled Docker plugin even when a compose
+  # override replaced PASEO_PLUGINS or when an existing home was bootstrapped
+  # before the plugin existed.
+  if is_truthy "${PASEO_DOCKER_DIND:-0}"; then
+    if ! printf '%s' "${PASEO_PLUGINS:-}" | tr ' ,' '\n\n' | grep -Fxq '/opt/paseo-plugins/paseo-docker'; then
+      PASEO_PLUGINS="${PASEO_PLUGINS:-} /opt/paseo-plugins/paseo-docker"
+      export PASEO_PLUGINS
+      log 'plugin bootstrap: DinD profile added the bundled Docker plugin to PASEO_PLUGINS'
+    fi
+  fi
+
+  if [ -z "${PASEO_PLUGINS:-}" ]; then
     log 'PASEO_PLUGIN_BOOTSTRAP is on but PASEO_PLUGINS is empty, nothing to install'
   else
-    bootstrap_plugins &
-    BOOTSTRAP_PID=$!
-    log "plugin bootstrap running in background (pid ${BOOTSTRAP_PID})"
+    desired_hash="$(plugins_hash)"
+    if [ -f "${PASEO_HOME}/.plugins-bootstrapped" ] \
+      && [ "$(cat "${PASEO_HOME}/.plugins-bootstrapped" 2>/dev/null || true)" = "${desired_hash}" ]; then
+      log 'plugins already bootstrapped for this source list, skipping'
+    else
+      bootstrap_plugins &
+      BOOTSTRAP_PID=$!
+      log "plugin bootstrap running in background (pid ${BOOTSTRAP_PID})"
+    fi
   fi
 fi
 

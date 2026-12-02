@@ -1,3 +1,4 @@
+import { pinLocalArgv, pinLocalEnv } from './dind';
 import { RemoteExec, runLocal, runLocalStream, sshTarget } from './ssh';
 const REF_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 export function assertRef(value, field) {
@@ -1259,10 +1260,13 @@ export function createRunner(options) {
         return merged === undefined ? (runOptions ?? {}) : { ...runOptions, signal: merged };
     };
     if (target.kind === 'local') {
+        const pin = options.localPin;
+        const wrap = (argv) => pin === undefined ? argv : pinLocalArgv(argv, pin);
+        const env = pin === undefined ? process.env : pinLocalEnv(pin);
         return {
             label: `local (${target.name})`,
-            run: (argv, runOptions) => runLocal(argv, withSignal(runOptions)),
-            stream: (argv, handlers, signal_) => runLocalStream(argv, handlers, signal_),
+            run: (argv, runOptions) => runLocal(wrap(argv), { ...withSignal(runOptions), env }),
+            stream: (argv, handlers, signal_) => runLocalStream(wrap(argv), handlers, signal_, env),
         };
     }
     const spec = target.spec;

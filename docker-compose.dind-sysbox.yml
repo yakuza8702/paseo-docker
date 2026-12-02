@@ -1,0 +1,148 @@
+# =============================================================================
+# DinD engine under Sysbox: no privileges, scoped mTLS, client-only certs
+# =============================================================================
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dind-sysbox.yml up -d
+#
+# This is an INDEPENDENT overlay, not a layer on docker-compose.dind.yml. That
+# keeps the base profile's Unix-socket mount and command out of this profile
+# without relying on Compose reset tags. It requires Sysbox CE on the host
+# (`sysbox-runc` registered):
+#
+#   docker info --format '{{json .Runtimes}}' | tr ',' '\n' | grep sysbox
+#   systemctl is-active sysbox.service sysbox-mgr.service sysbox-fs.service
+#   docker run --rm --runtime=sysbox-runc alpine:3.20 echo sysbox-ok
+#
+# WHY mTLS HERE
+#   Sysbox runs the engine in a user namespace, so a shared Unix socket's host
+#   group is the mapped GID, not the image's `docker` group. This profile keeps
+#   the engine privilege-free and uses the standard Docker TLS transport:
+#
+#     engine:  tcp://0.0.0.0:2376 with --tlsverify (private dind-tls network)
+#     app:     tcp://dind:2376, DOCKER_TLS_VERIFY=1, DOCKER_CERT_PATH=/certs/client
+#
+#   The dind entrypoint generates CA/server/client certificates. A one-shot
+#   init sidecar copies ONLY client/ca.pem, client/cert.pem and client/key.pem
+#   into a separate dind-client-certs volume. The app mounts that volume
+#   read-only at /certs/client; it never receives the server key or the whole
+#   /certs tree. No port is published. 2375 is never bound and 2376 requires a
+#   client certificate.
+#
+# HARDENING
+#   Sysbox is the recommended profile for hostile or untrusted workloads. The
+#   privileged base profile is a trusted-workload fallback only: `privileged:
+#   true` can expose host devices and the kernel attack surface to containers
+#   inside the engine. Do not run untrusted code there.
+# =============================================================================
+
+services:
+  dind:
+    image: ${DIND_IMAGE:-docker:29-dind}
+    container_name: paseo-dind
+    hostname: dind
+    restart: unless-stopped
+    runtime: sysbox-runc
+    privileged: false
+    stop_grace_period: 60s
+    environment:
+      # The entrypoint generates CA/server/client certs here at start.
+      DOCKER_TLS_CERTDIR: /certs
+      # Add the compose service name to the server certificate SAN.
+      DOCKER_TLS_SAN: "DNS:dind"
+      # The healthcheck's `docker info` uses the local unix socket.
+      DOCKER_HOST: "unix:///var/run/docker.sock"
+    # A flag (not `dockerd`) keeps the official entrypoint on its default path:
+    # it generates the certs and adds --host=tcp://0.0.0.0:2376 --tlsverify
+    # together with the unix socket. The flag itself is harmless.
+    command:
+      - --log-level=info
+    volumes:
+      - dind-data:/var/lib/docker
+      # CA, server and client material. Only the engine and the init sidecar
+      # mount this volume; the app gets the separate client-only volume below.
+      - dind-certs:/certs
+    networks:
+      - dind-egress
+      - dind-tls
+    # No `ports:`: the API is reachable only from `dind-tls`, with client certs.
+    healthcheck:
+      test: ["CMD", "docker", "info"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  # One-shot: copy only the client material to a volume the app may mount.
+  dind-certs-init:
+    image: ${DIND_CERTS_INIT_IMAGE:-alpine:3.20}
+    container_name: paseo-dind-certs-init
+    restart: "no"
+    network_mode: none
+    depends_on:
+      dind:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    volumes:
+      - dind-certs:/source:ro
+      - dind-client-certs:/client
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        mkdir -p /client
+        chmod 0755 /client
+        rm -f /client/.ca.pem.tmp /client/.cert.pem.tmp /client/.key.pem.tmp
+        cp /source/client/ca.pem /client/.ca.pem.tmp
+        cp /source/client/cert.pem /client/.cert.pem.tmp
+        cp /source/client/key.pem /client/.key.pem.tmp
+        chmod 0444 /client/.ca.pem.tmp /client/.cert.pem.tmp /client/.key.pem.tmp
+        mv -f /client/.ca.pem.tmp /client/ca.pem
+        mv -f /client/.cert.pem.tmp /client/cert.pem
+        mv -f /client/.key.pem.tmp /client/key.pem
+
+  paseo:
+    depends_on:
+      dind:
+        condition: service_healthy
+      dind-certs-init:
+        condition: service_completed_successfully
+    environment:
+      # Required: the app and engine share dind-tls, so nested workloads can
+      # reach the app's internal 6767 even with loopback host ports.
+      PASEO_PASSWORD: "${PASEO_DIND_SYSBOX_PASSWORD:?set PASEO_DIND_SYSBOX_PASSWORD in .env for the Sysbox profile}"
+      PASEO_DOCKER_DIND: "1"
+      # Pinned plugin endpoint (the CLI is forced to /usr/bin/docker).
+      PASEO_DOCKER_DIND_HOST: "tcp://dind:2376"
+      PASEO_DOCKER_DIND_TLS_VERIFY: "1"
+      PASEO_DOCKER_DIND_CERT_PATH: "/certs/client"
+      # The plain docker CLI and the smoke test also see the endpoint.
+      DOCKER_HOST: "tcp://dind:2376"
+      DOCKER_TLS_VERIFY: "1"
+      DOCKER_CERT_PATH: "/certs/client"
+    volumes:
+      # Client-only material. The server key and the engine socket are absent.
+      - dind-client-certs:/certs/client:ro
+    networks:
+      - dind-tls
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Loopback by default; see the base DinD overlay.
+    ports: !override
+      - "127.0.0.1:6767:6767"
+      - "127.0.0.1:53682:53682"
+
+volumes:
+  dind-data:
+  dind-certs:
+  dind-client-certs:
+
+networks:
+  dind-egress:
+  dind-tls:

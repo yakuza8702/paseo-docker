@@ -39,6 +39,8 @@ export interface DockerConfig {
   toolsRegistered: string[]
   storagePath: string
   sshBookAvailable: boolean
+  profile: 'default' | 'dind'
+  localOnly: boolean
   grants: {
     allowMutations: GrantInfo
     allowExec: GrantInfo

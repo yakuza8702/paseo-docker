@@ -20,6 +20,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 
+import { dindProfile } from './scope'
 import { paseoHome } from './store'
 
 export type Capability = 'allowMutations' | 'allowExec'
@@ -54,12 +55,17 @@ function pluginDir(): string {
   return join(paseoHome(), 'plugin-paseo-docker')
 }
 
+/**
+ * The DinD profile keeps its grants in a separate file. A grant provisioned by
+ * the DinD compose profile can therefore never authorize SSH targets when the
+ * same Paseo home is later started without that profile.
+ */
 export function grantsPath(): string {
-  return join(pluginDir(), 'grants.json')
+  return join(pluginDir(), dindProfile() ? 'grants-dind.json' : 'grants.json')
 }
 
 function confirmDir(): string {
-  return join(pluginDir(), 'grant-confirm')
+  return join(pluginDir(), dindProfile() ? 'grant-confirm-dind' : 'grant-confirm')
 }
 
 function envGranted(capability: Capability): boolean {
@@ -182,7 +188,7 @@ export function checkGrant(capability: Capability): GrantState {
         file.grants.push({ capability, grantedAt: new Date().toISOString() })
         writeGrants(file)
         pending.delete(capability)
-        console.log(`[paseo-docker] grant loaded capability=${capability} source=file`)
+        console.log(`[paseo-docker] grant loaded capability=${capability} source=file profile=${dindProfile() ? 'dind' : 'default'}`)
       }
     }
   } catch {
@@ -202,12 +208,13 @@ export function revokeGrant(capability: Capability): GrantState {
 
 /** Startup log for grants already on disk, matching the DSH elevation log. */
 export function logLoadedGrants(): void {
+  const profile = dindProfile() ? 'dind' : 'default'
   for (const capability of ['allowMutations', 'allowExec'] as const) {
     const state = grantState(capability)
     if (state.source === 'file') {
-      console.log(`[paseo-docker] grant loaded capability=${capability} source=file grantedAt=${state.grantedAt ?? ''}`)
+      console.log(`[paseo-docker] grant loaded capability=${capability} source=file profile=${profile} grantedAt=${state.grantedAt ?? ''}`)
     } else if (state.source === 'env') {
-      console.log(`[paseo-docker] grant loaded capability=${capability} source=env`)
+      console.log(`[paseo-docker] grant loaded capability=${capability} source=env profile=${profile}`)
     }
   }
 }

@@ -193,6 +193,9 @@ function DiskView({ theme, target, generation }: { theme: Theme; target: string;
 export function DockerSurface(props: DockerSurfaceProps) {
   const { theme, compact, agentId, workspaceId, hostId, allowMutations, allowExec, dockerBin, execTimeoutSec, pollIntervalSec, logTailDefault, initial, onPersist } = props
   const config = useDockerConfig()
+  // The DinD profile pins the local CLI server-side. The Terminal action must
+  // not honor a settings-supplied dockerBin there either.
+  const terminalBin = config.data?.profile === 'dind' ? '/usr/bin/docker' : dockerBin
   const paseo = usePaseo()
   const { width } = useWindowDimensions()
   const [target, setTarget] = useState(initial?.target ?? '')
@@ -267,7 +270,12 @@ export function DockerSurface(props: DockerSurfaceProps) {
       return
     }
     try {
-      const created = await paseo.terminals.create({ workspaceId, name: `${container.name} · exec`, command: dockerBin, args: ['exec', '-it', container.name, 'sh'] })
+      // DinD ignores a saved context and uses the deployment DOCKER_HOST via
+      // the built-in `default` context.
+      const terminalArgs = config.data?.profile === 'dind'
+        ? ['--context', 'default', 'exec', '-it', container.name, 'sh']
+        : ['exec', '-it', container.name, 'sh']
+      const created = await paseo.terminals.create({ workspaceId, name: `${container.name} · exec`, command: terminalBin, args: terminalArgs })
       paseo.terminals.ref({ kind: 'terminal', key: created.id, hostId, id: created.id }).focus()
     } catch (cause) { setNotice(errorMessage(cause)) }
   }

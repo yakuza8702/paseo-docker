@@ -1075,7 +1075,7 @@ export async function runLocal(argv, options) {
         let interrupted = false;
         let reapTimer = null;
         let cleanupAbort = () => { };
-        const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env: process.env });
+        const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env: options?.env ?? process.env });
         const finish = (code) => {
             if (settled)
                 return;
@@ -1160,7 +1160,7 @@ export async function runLocal(argv, options) {
             child.stdin.end();
     });
 }
-export function runLocalStream(argv, handlers, signal) {
+export function runLocalStream(argv, handlers, signal, env) {
     const [bin, ...args] = argv;
     if (bin === undefined)
         throw new Error('runLocalStream needs at least one argv element');
@@ -1169,7 +1169,7 @@ export function runLocalStream(argv, handlers, signal) {
         const stderrDecoder = new StringDecoder('utf8');
         let settled = false;
         let killTimer = null;
-        const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
+        const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], env: env ?? process.env });
         const onAbort = () => {
             if (settled)
                 return;

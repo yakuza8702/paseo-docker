@@ -68,11 +68,11 @@ import {
   logLoadedGrants,
   revokeGrant,
 } from './server/grants'
+import { effectiveCapabilities, toolsFor } from './server/capabilities'
+import { dindProfile, localOnly } from './server/scope'
 import {
   hostKeyStore,
   listHostKeys,
-  saveTarget,
-  deleteTarget,
   summarizeTarget,
   storePath,
 } from './server/store'
@@ -83,7 +83,10 @@ const DOCKER_GUIDANCE = [
   'Read-only by default. Container start/stop/restart/remove, image remove/prune/pull, network and volume remove/prune need the user to turn on "Allow mutations"; the one-shot docker_exec tool needs "Allow exec". Those switches also need an out-of-band host grant, so the related tools are not attached without it.',
   'Tools: docker_targets lists targets (probe:true checks the daemon); docker_connect_local adds this machine as a local target; docker_ps lists containers (target:"*" groups every target); docker_attention ranks unhealthy, restarting, OOM-killed, non-zero-exit and dead containers; docker_inspect reads authoritative details; docker_logs reads the tail; docker_logs_grep searches all history server-side; docker_stats reads a snapshot; docker_events reads an event window; docker_images, docker_image_inspect, docker_networks and docker_volumes list the rest. docker_action, docker_image_remove, docker_image_prune, docker_image_pull and docker_exec appear only with their switch and grant in place.',
   'Troubleshooting order: docker_attention (target:"*" when unsure which machine) -> docker_ps -> docker_logs (the tail is usually enough) -> docker_logs_grep (pattern/since/until for deep history) -> docker_inspect -> docker_stats -> docker_events; for images docker_images -> docker_image_inspect.',
-  'Confirm the target container and restate the consequences before a destructive action. The Docker socket is equivalent to root on the target host, so never perform a mutation the user did not ask for. Network and volume removal/pruning are panel-only and have no agent tools.',
+  'Confirm the target container and restate the consequences before a destructive action. The Docker socket is equivalent to root on the target engine, so never perform a mutation the user did not ask for. Network and volume removal/pruning are panel-only and have no agent tools.',
+  ...(dindProfile()
+    ? ['This daemon runs the DinD profile: only the dedicated local engine is exposed; SSH targets are hidden and refused, and the mutation/exec grants are scoped to that engine. The Docker CLI is pinned to /usr/bin/docker with an explicit deployment endpoint; DOCKER_CONTEXT and user Docker config are not used.']
+    : []),
 ].join(' ')
 
 function valuesOf(state: unknown): DockerSettingsValues {
@@ -95,17 +98,6 @@ function valuesOf(state: unknown): DockerSettingsValues {
     }
   }
   return EMPTY_DOCKER_VALUES
-}
-
-function toolsFor(settings: DockerSettingsValues): string[] {
-  const read = [
-    'docker_targets', 'docker_connect_local', 'docker_ps', 'docker_attention', 'docker_inspect',
-    'docker_logs', 'docker_logs_grep', 'docker_stats', 'docker_events', 'docker_images',
-    'docker_image_inspect', 'docker_networks', 'docker_volumes',
-  ]
-  const mutations = ['docker_action', 'docker_image_remove', 'docker_image_prune', 'docker_image_pull']
-  const exec = ['docker_exec']
-  return [...read, ...(settings.allowMutations ? mutations : []), ...(settings.allowExec ? exec : [])]
 }
 
 /** Split a text stream into complete lines, carrying the partial tail across chunks. */
@@ -144,11 +136,22 @@ export default function contribute(server: PluginServerContext) {
   const engine = new DockerEngine({ ...values, allowMutations: false, allowExec: false })
   const activeStreams = new Set<AbortController>()
 
+  if (dindProfile()) {
+    try {
+      const ensured = engine.ensureLocalTarget()
+      console.log(`[paseo-docker] DinD profile local target ${ensured.name}${ensured.created ? ' created' : ' ready'}`)
+    } catch (error) {
+      console.warn(`[paseo-docker] could not ensure the DinD local target: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
   /** The switches are intent; a grant makes them effective. */
   const effective = (): DockerSettingsValues => ({
     ...values,
-    allowMutations: values.allowMutations && capabilityGranted('allowMutations'),
-    allowExec: values.allowExec && capabilityGranted('allowExec'),
+    ...effectiveCapabilities(values, {
+      allowMutations: capabilityGranted('allowMutations'),
+      allowExec: capabilityGranted('allowExec'),
+    }),
   })
 
   const apply = (state: unknown): void => {
@@ -237,10 +240,12 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(configRpc, async () => ({
     targets: engine.targets().map(summarizeTarget) as TargetSummary[],
-    hostKeys: listHostKeys() as HostKeyRecord[],
+    hostKeys: (localOnly() ? [] : listHostKeys()) as HostKeyRecord[],
     toolsRegistered: values.enabled ? toolsFor(effective()) : [],
     storagePath: storePath(),
-    sshBookAvailable: engine.books().size > 0,
+    sshBookAvailable: localOnly() ? false : engine.books().size > 0,
+    profile: (dindProfile() ? 'dind' : 'default') as 'default' | 'dind',
+    localOnly: localOnly(),
     grants: {
       allowMutations: grantState('allowMutations'),
       allowExec: grantState('allowExec'),
@@ -248,7 +253,7 @@ export default function contribute(server: PluginServerContext) {
   }))
 
   handle(targetsSaveRpc, async ({ target }) => {
-    const saved = saveTarget({
+    const saved = engine.saveTarget({
       name: target.name,
       kind: target.kind,
       book: target.book,
@@ -266,7 +271,7 @@ export default function contribute(server: PluginServerContext) {
     return { target: summarizeTarget(saved) }
   })
 
-  handle(targetsDeleteRpc, async ({ name }) => ({ ok: deleteTarget(name) }))
+  handle(targetsDeleteRpc, async ({ name }) => ({ ok: engine.deleteTarget(name) }))
 
   handle(connectLocalRpc, async () => await engine.connectLocal())
 

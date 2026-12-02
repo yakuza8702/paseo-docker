@@ -1,0 +1,197 @@
+# Build, runtime-smoke and publish the Paseo agent image (linux/amd64 only).
+#
+# Tags:
+#   latest                    default branch only
+#   <upstream-paseo-version>  the resolved base image's OCI version label
+#   vX.Y.Z                    a pushed git tag
+#   sha-<short>               every build
+#
+# The image is built and loaded locally first. A runtime gate then starts the
+# privileged DinD socket profile with temp home/workspace directories and
+# checks the app endpoint, a disposable nested container, the provisioned
+# plugin contract, plugin bootstrap and the writable paths. Publication happens
+# only after that smoke passes, using the same loaded image (no second build).
+#
+# The base image is resolved to a digest once and passed as PASEO_BASE_IMAGE,
+# so the upstream-version tag and the published image refer to the same base
+# revision even though the tag is mutable.
+name: Build, smoke and publish (linux/amd64)
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Resolve the upstream Paseo digest and version
+        id: upstream
+        run: |
+          set -euo pipefail
+          docker pull ghcr.io/getpaseo/paseo:latest
+          version="$(docker image inspect ghcr.io/getpaseo/paseo:latest \
+            --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' 2>/dev/null || true)"
+          case "$version" in
+            ''|'<no value>')
+              version="$(docker image inspect ghcr.io/getpaseo/paseo:latest \
+                --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' 2>/dev/null || true)"
+              ;;
+          esac
+          case "$version" in
+            ''|'<no value>') version="unknown" ;;
+          esac
+          version="$(printf '%s' "$version" | sed 's/[^0-9A-Za-z_.-]/-/g' | cut -c1-128)"
+          image="$(docker image inspect ghcr.io/getpaseo/paseo:latest \
+            --format '{{ index .RepoDigests 0 }}' 2>/dev/null || true)"
+          case "$image" in
+            ''|'<no value>') image="ghcr.io/getpaseo/paseo:latest" ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "upstream Paseo version: $version"
+          echo "upstream Paseo image:   $image"
+
+      - name: Set the lowercase image name
+        id: image
+        run: |
+          set -euo pipefail
+          echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.image.outputs.name }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ steps.upstream.outputs.version }},enable=${{ steps.upstream.outputs.version != 'unknown' }}
+            type=ref,event=tag
+            type=sha,prefix=sha-
+
+      - name: Build and load for the runtime gate
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          pull: true
+          load: true
+          push: false
+          tags: paseo-agents:latest
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            PASEO_BASE_IMAGE=${{ steps.upstream.outputs.image }}
+          provenance: false
+          sbom: false
+
+      - name: Runtime gate (socket DinD profile)
+        run: |
+          set -euo pipefail
+          mkdir -p paseo-home workspace
+          sudo chown -R 1000:1000 paseo-home workspace
+
+          cleanup() {
+            docker compose -f docker-compose.yml -f docker-compose.dind.yml down -v --remove-orphans || true
+            sudo rm -rf paseo-home workspace || true
+          }
+          trap cleanup EXIT
+
+          docker compose -f docker-compose.yml -f docker-compose.dind.yml up -d --no-build
+
+          healthy=0
+          for i in $(seq 1 90); do
+            status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' paseo 2>/dev/null || true)"
+            if [ "$status" = "healthy" ]; then healthy=1; break; fi
+            if [ "$i" -eq 90 ]; then
+              docker compose -f docker-compose.yml -f docker-compose.dind.yml logs --tail 150
+            fi
+            sleep 2
+          done
+          test "$healthy" = "1"
+
+          # No -u override: this must pass with the app's real configured
+          # user/group, otherwise a socket-permission failure would be hidden.
+          docker exec paseo docker info --format '{{.ServerVersion}}'
+
+          # A disposable container inside the nested engine proves pull + run.
+          docker exec paseo docker run --rm hello-world
+
+          # The runtime provisioning used the real contract files, 0600.
+          docker exec paseo sh -c 'test -f /home/paseo/.paseo/plugin-paseo-docker/grants-dind.json'
+          docker exec paseo sh -c 'test -f /home/paseo/.paseo/plugin-settings/paseo-docker/preferences.json'
+          docker exec paseo sh -c 'test "$(stat -c %a /home/paseo/.paseo/plugin-paseo-docker/grants-dind.json)" = 600'
+          docker exec paseo sh -c 'test "$(stat -c %a /home/paseo/.paseo/plugin-settings/paseo-docker/preferences.json)" = 600'
+
+          # The bundled plugin must be installed AND running, using the exact
+          # id/slug/installation identity parsing as the entrypoint's
+          # plugin_is_installed/plugin_status helpers.
+          ready=0
+          for i in $(seq 1 90); do
+            if docker exec paseo sh -c 'paseo plugin ls --json 2>/dev/null' \
+              | jq -e --arg src "/opt/paseo-plugins/paseo-docker" --arg slug "paseo-docker" '
+                (if type == "array" then . else [] end)
+                | map(select((.id? == $src) or (.id? == $slug)
+                    or (.installation?.identity?.registry?.id? == $src)
+                    or (.installation?.identity?.registry?.id? == $slug)))
+                | (.[0].status? // empty) == "running"
+              ' >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          test "$ready" = "1"
+
+          # The actual provisioned switches and grants, not just file presence.
+          docker exec paseo sh -c 'jq -e ".values.allowMutations == true and .values.allowExec == true" /home/paseo/.paseo/plugin-settings/paseo-docker/preferences.json'
+          docker exec paseo sh -c 'jq -e ".grants | map(.capability) | (index(\"allowMutations\") != null) and (index(\"allowExec\") != null)" /home/paseo/.paseo/plugin-paseo-docker/grants-dind.json'
+
+          # Non-root app and writable home/workspace/plugin surfaces.
+          docker exec paseo sh -c 'test "$(id -u)" = 1000'
+          docker exec paseo sh -c 'test -w /home/paseo && test -w /home/paseo/workspace && test -w /home/paseo/.paseo && test -w /opt/paseo-plugins'
+
+      - name: Clean up the runtime gate
+        if: always()
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.dind.yml down -v --remove-orphans || true
+          sudo rm -rf paseo-home workspace || true
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish the smoke-tested image
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          tags="${{ steps.meta.outputs.tags }}"
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            docker tag paseo-agents:latest "$tag"
+            docker push "$tag"
+          done <<< "$tags"

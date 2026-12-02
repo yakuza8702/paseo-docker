@@ -1,0 +1,172 @@
+# =============================================================================
+# Paseo + a DEDICATED Docker-in-Docker engine (opt-in override)
+# =============================================================================
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dind.yml up -d
+#
+# The app keeps the base stack's unprivileged user and state volumes. This
+# override adds a private engine and points the Docker plugin's local CLI at
+# it. The two containers share ONE private Unix socket volume; the app mounts
+# it read-only. The engine has no published port, no TCP listener and no host
+# Docker socket. The Paseo ports are re-bound to loopback by default (see the
+# `ports: !override` below).
+#
+# WHY A UNIX SOCKET
+#   A Docker socket is root-equivalent for the engine it belongs to. Mounting
+#   the HOST socket would hand the agent the host daemon. This socket belongs
+#   to the dedicated engine only: a `docker rm -f` here cannot touch the host,
+#   another stack, or the registry.
+#
+# WHAT THE APP GETS
+#   * DOCKER_HOST=unix:///run/paseo-dind/docker.sock and
+#     PASEO_DOCKER_DIND_HOST, the immutable endpoint the plugin pins with
+#     `--host`. The plugin also forces /usr/bin/docker and an empty --config,
+#     so the dockerBin setting and a user Docker context/config cannot redirect
+#     local calls.
+#   * PASEO_DOCKER_DIND=1, which does these server-side things in the plugin:
+#       - lists and resolves ONLY the local engine (SSH targets are hidden);
+#       - refuses saving, replacing or deleting an SSH target;
+#       - allocates local names from the unfiltered store;
+#       - creates a missing local target automatically;
+#       - reads its grants from grants-dind.json instead of grants.json, so
+#         the preauthorization cannot follow this home into the default profile.
+#   * the same non-root user, cap_drop ALL and no-new-privileges.
+#
+# WHAT THE ENGINE GETS
+#   * its own /var/lib/docker volume (images, containers, build cache);
+#   * its own Unix socket volume, created by dockerd at
+#     /run/paseo-dind/docker.sock. A startup wrapper resolves or creates a
+#     NAMED group at GID 2375 in the sidecar and passes that name to dockerd;
+#     the app joins the same GID through its named `paseo-dind` group. No
+#     assumption about the engine image's `docker` GID and no numeric group;
+#   * an egress-only bridge so it can pull images. The app is NOT on that
+#     network.
+#
+# PREAUTHORIZATION
+#   The app's entrypoint runs /usr/local/bin/paseo-dind-provision before the
+#   daemon starts. It writes the plugin's real contract files with umask 077:
+#     $PASEO_HOME/plugin-paseo-docker/grants-dind.json          (0600)
+#     $PASEO_HOME/plugin-settings/paseo-docker/preferences.json (0600)
+#   Both are created only when missing, so a revoke or a settings edit survives
+#   a restart. Revoke the grant in Settings -> Plugins -> Docker to turn the
+#   capabilities off immediately.
+#
+# HARDENING NOTES
+#   * Sysbox is the recommended, hardened profile. Use the INDEPENDENT overlay
+#     docker-compose.dind-sysbox.yml (not layered on this file).
+#   * This base engine is `privileged: true` because a real nested dockerd
+#     needs mount/iptables/cgroup access INSIDE ITS OWN namespaces. It is not
+#     the host Docker daemon, but a privileged container can expose host
+#     devices and the kernel attack surface to containers inside the engine.
+#     Treat this profile as a trusted-workload fallback only.
+#   * The app rootfs is deliberately NOT read-only: the image keeps
+#     /opt/paseo-plugins writable and the GUI updaters write under
+#     /home/paseo/. The app is still non-root, all caps are dropped and
+#     no-new-privileges is set.
+#
+# PURGE THE ENGINE (images and cache go, the app stays):
+#   docker compose -f docker-compose.yml -f docker-compose.dind.yml rm -sf dind
+#   docker volume rm paseo-docker_dind-data
+#   # dind-sock is recreated automatically; it is mounted read-only in the app.
+#   # Removing it while the app runs leaves the app pointing at a missing
+#   # socket, so stop the app first.
+# =============================================================================
+
+services:
+  # ── the dedicated engine ────────────────────────────────────────────────
+  dind:
+    image: ${DIND_IMAGE:-docker:29-dind}
+    container_name: paseo-dind
+    hostname: paseo-dind
+    restart: unless-stopped
+    # Nested dockerd needs these namespaces; it is still a separate engine.
+    privileged: true
+    # dockerd stops the containers running INSIDE it first.
+    stop_grace_period: 60s
+    environment:
+      # No TLS is involved: the only listener is a Unix socket.
+      DOCKER_TLS_CERTDIR: ""
+      # The healthcheck's `docker info` and any in-engine CLI use this socket.
+      DOCKER_HOST: "unix:///run/paseo-dind/docker.sock"
+    # Resolve a named group at GID 2375 in the sidecar, creating it if needed,
+    # then hand off to the official entrypoint with `dockerd`. This does not
+    # assume the image's `docker` group GID (it is 104 on some references) and
+    # does not rely on --group accepting a number.
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        set -eu
+        group_name="$$(awk -F: '$$3 == 2375 { print $$1; exit }' /etc/group)"
+        if [ -z "$$group_name" ]; then
+          group_name=paseo-dind
+          if awk -F: -v n="$$group_name" '$$1 == n { found = 1 } END { exit !found }' /etc/group; then
+            group_name=paseo-dind-sock
+          fi
+          addgroup -g 2375 "$$group_name"
+        fi
+        exec /usr/local/bin/dockerd-entrypoint.sh dockerd \
+          --host=unix:///run/paseo-dind/docker.sock \
+          --group="$$group_name" \
+          --storage-driver=overlay2 \
+          --data-root=/var/lib/docker
+    volumes:
+      # Engine state. This must be a real filesystem; overlay2 refuses FUSE.
+      # The named volume lives in the host's Docker root (normally ext4).
+      - dind-data:/var/lib/docker
+      # The private socket. The app mounts the same volume, nothing else.
+      - dind-sock:/run/paseo-dind
+    networks:
+      # Egress only: the engine must pull images. The app is not attached.
+      - dind-egress
+    # No `ports:` on purpose. 2375/2376 are not reachable from the host or LAN.
+    healthcheck:
+      test: ["CMD", "docker", "info"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      # A first start initializes an empty data volume.
+      start_period: 30s
+
+  # ── the app: same hardening plus one private socket ────────────────────
+  paseo:
+    depends_on:
+      dind:
+        condition: service_healthy
+    environment:
+      # Server-side plugin scope: local engine only, profile-specific grants.
+      PASEO_DOCKER_DIND: "1"
+      # The plugin pins /usr/bin/docker and this explicit --host; user Docker
+      # contexts/configs cannot redirect the local driver.
+      PASEO_DOCKER_DIND_HOST: "unix:///run/paseo-dind/docker.sock"
+      # The plain docker CLI (and the smoke test) also sees the endpoint.
+      DOCKER_HOST: "unix:///run/paseo-dind/docker.sock"
+    # The app image creates this named group with GID 2375; the sidecar wrapper
+    # resolves or creates the same GID. Neither side uses a numeric group_add.
+    group_add:
+      - "paseo-dind"
+    volumes:
+      # A Unix socket only needs inode permissions; the mount can be read-only.
+      - dind-sock:/run/paseo-dind:ro
+    # Loopback by default: a nested workload must not reach the passwordless
+    # Paseo UI through the host's LAN address. Set PASEO_PASSWORD and change
+    # the bind deliberately if remote access is required.
+    ports: !override
+      - "127.0.0.1:6767:6767"
+      - "127.0.0.1:53682:53682"
+    # The app itself never needs a capability to USE Docker: only a connection.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # read_only is intentionally absent: /opt/paseo-plugins and the GUI-updated
+    # CLI paths under /home/paseo must stay writable (see the header).
+
+volumes:
+  dind-data:
+  dind-sock:
+
+networks:
+  # A plain bridge: the engine needs internet access for `docker pull`.
+  # Nothing publishes a port, and the app is not a member.
+  dind-egress:
