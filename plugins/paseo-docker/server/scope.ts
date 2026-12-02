@@ -1,9 +1,8 @@
 /**
  * DinD profile scope.
  *
- * DinD has its own grants and pins its local Docker endpoint. Its SSH runners
- * allow diagnostics only. PASEO_DOCKER_LOCAL_ONLY=1 additionally hides and
- * refuses SSH targets in either profile.
+ * DinD has its own local grants and pins its local Docker endpoint.
+ * PASEO_DOCKER_LOCAL_ONLY=1 hides and refuses SSH targets in either profile.
  */
 
 const TRUTHY = new Set(['1', 'true', 'yes', 'on'])

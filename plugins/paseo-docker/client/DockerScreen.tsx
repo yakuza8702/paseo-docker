@@ -425,15 +425,15 @@ export function DockerSurface(props: DockerSurfaceProps) {
   const runAction = useRpc(actionRpc)
   const connectLocal = useRpc(connectLocalRpc)
 
-  const targets: DockerTarget[] = (config.data?.targets ?? []) as DockerTarget[]
+  const targets = config.data?.targets ?? []
   const hasTargets = targets.length > 0
   const dind = config.data?.profile === 'dind'
   const defaultTarget = (dind ? targets.find(entry => entry.kind === 'local') : undefined) ?? targets[0]
   const currentTarget = targets.find(entry => entry.name === target) ?? defaultTarget
-  const remoteReadOnly = dind && currentTarget?.kind === 'ssh'
-  const canMutate = !remoteReadOnly && allowMutations && config.data?.grants?.allowMutations?.granted === true
-  const canExec = !remoteReadOnly && allowExec && config.data?.grants?.allowExec?.granted === true
-  const accessLabel = remoteReadOnly ? 'read-only' : canMutate ? 'read / write' : allowMutations ? 'grant required' : 'read-only'
+  const ssh = currentTarget?.kind === 'ssh'
+  const canMutate = ssh ? currentTarget.capabilities?.allowMutations === true : allowMutations && config.data?.grants?.allowMutations?.granted === true
+  const canExec = ssh ? currentTarget.capabilities?.allowExec === true : allowExec && config.data?.grants?.allowExec?.granted === true
+  const accessLabel = canMutate ? 'read / write' : canExec ? 'read / exec' : 'read-only'
   const contentWidth = Math.max(0, containerWidth - CONTENT_INSET * 2)
   const narrow = compact || (containerWidth > 0 && containerWidth < 720)
   const columns = contentWidth >= GRID_MIN ? Math.max(1, Math.floor((contentWidth + GRID_GAP) / (GRID_MIN + GRID_GAP))) : 1
@@ -566,7 +566,7 @@ export function DockerSurface(props: DockerSurfaceProps) {
       <View style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface0 }}>
         {floatingHeader}
         <View style={{ flex: 1, minHeight: 0, padding: CONTENT_INSET }}>
-          <ContainerDetailScreen theme={theme} target={target} id={selected.id} name={selected.name} allowExec={canExec} remoteReadOnly={remoteReadOnly} execTimeoutSec={execTimeoutSec} pollIntervalSec={pollIntervalSec} logTailDefault={logTailDefault} agentId={agentId} initialTab={detailTab} onBack={() => { setSelected(null); setDetailTab('overview') }} />
+          <ContainerDetailScreen theme={theme} target={target} id={selected.id} name={selected.name} allowExec={canExec} ssh={ssh} execTimeoutSec={execTimeoutSec} pollIntervalSec={pollIntervalSec} logTailDefault={logTailDefault} agentId={agentId} initialTab={detailTab} onBack={() => { setSelected(null); setDetailTab('overview') }} />
         </View>
       </View>
     )
@@ -805,7 +805,7 @@ export function DockerSurface(props: DockerSurfaceProps) {
                         <Checkbox theme={theme} checked={picked.includes(container.id)} label="" onPress={() => setPicked(previous => previous.includes(container.id) ? previous.filter(id => id !== container.id) : previous.length >= 3 ? previous : [...previous, container.id])} />
                       </Row>
                     ) : null}
-                    <ContainerCard theme={theme} container={container} allowMutations={canMutate} busy={busy} onOpen={() => { setSelected(container); setDetailTab('overview') }} onLogs={() => { setSelected(container); setDetailTab('logs') }} onStats={() => { setSelected(container); setDetailTab('stats') }} onTerminal={remoteReadOnly ? undefined : () => { void terminal(container) }} onAction={action => setConfirm({ action, container, target })} />
+                    <ContainerCard theme={theme} container={container} allowMutations={canMutate} busy={busy} onOpen={() => { setSelected(container); setDetailTab('overview') }} onLogs={() => { setSelected(container); setDetailTab('logs') }} onStats={() => { setSelected(container); setDetailTab('stats') }} onTerminal={ssh && !canExec ? undefined : () => { void terminal(container) }} onAction={action => setConfirm({ action, container, target })} />
                   </View>
                 ))}
               </View>

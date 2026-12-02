@@ -24,8 +24,8 @@
 #     so the dockerBin setting and a user Docker context/config cannot redirect
 #     local calls.
 #   * PASEO_DOCKER_DIND=1, which does these server-side things in the plugin:
-#       - allows SSH targets for read-only Docker troubleshooting;
-#       - keeps changes and exec scoped to the local engine;
+#       - allows SSH diagnostics and checks separate grants per SSH target;
+#       - keeps automatic changes and exec grants scoped to the local engine;
 #       - creates a missing local target automatically;
 #       - reads its grants from grants-dind.json instead of grants.json, so
 #         the preauthorization cannot follow this home into the default profile.

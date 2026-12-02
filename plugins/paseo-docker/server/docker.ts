@@ -1254,6 +1254,8 @@ export class DockerApi {
 }
 const DIAGNOSTIC_COMMANDS = new Set(['version', 'ps', 'inspect', 'stats', 'events', 'images', 'history', 'logs']);
 const DIAGNOSTIC_SUBCOMMANDS = new Set(['image inspect', 'network ls', 'network inspect', 'system df', 'volume ls', 'volume inspect']);
+const CHANGE_COMMANDS = new Set(['start', 'stop', 'restart', 'rm', 'pull']);
+const CHANGE_SUBCOMMANDS = new Set(['image rm', 'image prune', 'network rm', 'network prune', 'volume rm', 'volume prune']);
 
 export function createRunner(options) {
     const { target, remote, logger } = options;
@@ -1277,10 +1279,16 @@ export function createRunner(options) {
         throw new Error(`target ${target.name} has no SSH spec`);
     // Apply this at the SSH transport boundary for RPCs, tools and streams.
     const checkCommand = (argv) => {
-        const [bin, command, subcommand] = argv;
-        if (options.readOnlySsh && (bin !== 'docker' || (!DIAGNOSTIC_COMMANDS.has(command)
-            && !DIAGNOSTIC_SUBCOMMANDS.has(`${command} ${subcommand}`)))) {
-            throw new Error(`SSH Docker target "${target.name}" is read-only in the DinD profile. Docker changes and exec are available on local targets.`);
+        if (options.authorizeSsh === undefined) return;
+        const [, command, subcommand] = argv;
+        const pair = `${command} ${subcommand}`;
+        if (DIAGNOSTIC_COMMANDS.has(command) || DIAGNOSTIC_SUBCOMMANDS.has(pair)) return;
+        if (command === 'exec') {
+            options.authorizeSsh('allowExec');
+        } else if (CHANGE_COMMANDS.has(command) || CHANGE_SUBCOMMANDS.has(pair)) {
+            options.authorizeSsh('allowMutations');
+        } else {
+            throw new Error(`Unsupported Docker command for SSH target "${target.name}": ${command}`);
         }
     };
     return {

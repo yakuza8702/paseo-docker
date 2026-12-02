@@ -26,7 +26,7 @@ import { parse as parseYaml } from 'yaml'
 import { createRunner } from '../server/docker'
 import { DIND_DOCKER_BIN, dindLocalEndpoint, pinLocalArgv, pinLocalEnv } from '../server/dind'
 import { DockerEngine } from '../server/engine'
-import { grantState, grantsPath } from '../server/grants'
+import { beginGrant, checkGrant, grantState, grantsPath, revokeGrant, type Capability } from '../server/grants'
 import { assertTargetAllowed, dindProfile, filterTargets, localOnly } from '../server/scope'
 import { listTargets, saveTarget } from '../server/store'
 
@@ -158,45 +158,96 @@ test('DinD ensures a local target and reserves saved SSH names', async () => {
   }
 })
 
-test('DinD SSH permits diagnostic commands and denies changes before connecting', async () => {
+test('SSH commands use independent grants at both the one-shot and streaming boundaries', async () => {
   const target = { name: 'remote', kind: 'ssh', spec: { host: 'example.invalid', port: 22, username: 'tester' } }
   const calls: string[][] = []
   const capture = async (_spec: unknown, argv: string[]) => { calls.push(argv) }
   const remote = { run: capture, stream: capture }
   const handlers = { onStdout() {}, onStderr() {} }
-  const runner = createRunner({ target, remote, readOnlySsh: true })
+  const approved = new Set<Capability>()
+  const runner = createRunner({
+    target, remote,
+    authorizeSsh(capability: Capability) {
+      if (!approved.has(capability)) throw new Error(`missing ${capability} grant`)
+    },
+  })
   const diagnostic = ['docker', 'network', 'inspect', 'my-network']
   const follow = ['docker', 'logs', '--follow', 'example']
+  const exec = ['docker', 'exec', 'example', 'sh', '-c', 'true']
 
   await runner.run(diagnostic, {})
   await runner.stream(follow, handlers, undefined)
+  await assert.rejects(runner.run(exec, {}), /missing allowExec grant/)
+  approved.add('allowExec')
+  await runner.run(exec, {})
   for (const command of [
-    ['docker', 'start', 'example'],
-    ['docker', 'exec', 'example', 'sh'],
+    ['docker', 'restart', 'example'],
     ['docker', 'pull', 'alpine'],
     ['docker', 'image', 'rm', 'alpine'],
     ['docker', 'network', 'prune', '-f'],
     ['docker', 'volume', 'rm', 'example'],
-    ['docker', 'system', 'prune'],
-    ['custom-cli', 'ps'],
   ]) {
-    await assert.rejects(runner.run(command, {}), /read-only in the DinD profile/)
-    await assert.rejects(runner.stream(command, handlers, undefined), /read-only in the DinD profile/)
+    await assert.rejects(runner.run(command, {}), /missing allowMutations grant/)
+    await assert.rejects(runner.stream(command, handlers, undefined), /missing allowMutations grant/)
   }
-  assert.deepEqual(calls, [diagnostic, follow])
+  approved.add('allowMutations')
+  const pull = ['docker', 'pull', 'alpine']
+  await runner.stream(pull, handlers, undefined)
+  await assert.rejects(runner.run(['docker', 'system', 'prune'], {}), /Unsupported Docker command/)
+  assert.deepEqual(calls, [diagnostic, follow, exec, pull])
+})
 
-  const standard = createRunner({ target, remote })
-  await standard.run(['docker', 'start', 'example'], {})
-  assert.deepEqual(calls.at(-1), ['docker', 'start', 'example'])
-
+test('SSH grants are isolated by target, capability, and connection identity', async () => {
   const home = makeHome()
   try {
-    const remoteApi = withEnv('PASEO_HOME', home, () => withEnv('PASEO_DOCKER_DIND', '1', () => {
+    const env = { PASEO_HOME: home, PASEO_DOCKER_DIND: '1', PASEO_DOCKER_ALLOW_EXEC: '1', PASEO_DOCKER_ALLOW_MUTATIONS: '1' }
+    const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]))
+    Object.assign(process.env, env)
+    try {
       seedTargets()
-      return new DockerEngine(SETTINGS).apiFor('remote').api
-    }))
-    await assert.rejects(remoteApi.exec('example', 'true', 1000), /read-only in the DinD profile/)
-    await assert.rejects(remoteApi.pullStream('alpine', handlers, undefined), /read-only in the DinD profile/)
+      const engine = new DockerEngine(SETTINGS)
+      const backup = engine.saveTarget({ name: 'backup', kind: 'ssh', host: 'example.invalid', username: 'tester' })
+      const scope = engine.sshGrantScope('remote')
+      const backupScope = engine.sshGrantScope(backup.name)
+      const remote = engine.pickTarget('remote')
+      assert.equal(engine.requireCapability(undefined, 'allowExec').kind, 'local')
+      assert.equal(grantState('allowExec', scope).granted, false)
+      assert.throws(() => engine.requireCapability('remote', 'allowExec'), /its own Allow exec/)
+      const runningApi = engine.apiFor('remote').api
+      await assert.rejects(runningApi.exec('example', 'true', 1000), /its own Allow exec/)
+
+      const pending = beginGrant('allowExec', scope)
+      assert.ok(pending.pendingCommand)
+      assert.equal(spawnSync('bash', ['-c', pending.pendingCommand]).status, 0)
+      assert.equal(checkGrant('allowExec', backupScope).granted, false)
+      assert.equal(checkGrant('allowMutations', scope).granted, false)
+      assert.equal(checkGrant('allowExec', scope).granted, true)
+      assert.equal(statSync(grantsPath(scope)).mode & 0o777, 0o600)
+      assert.equal(engine.requireCapability('remote', 'allowExec').name, 'remote')
+      assert.throws(() => engine.requireCapability('remote', 'allowMutations'), /its own Allow changes/)
+      await assert.rejects(runningApi.pullStream('alpine', {}, undefined), /its own Allow changes/)
+      assert.throws(() => engine.requireCapability('backup', 'allowExec'), /its own Allow exec/)
+      const remoteOnly = new DockerEngine({ ...SETTINGS, allowExec: false, allowMutations: false })
+      assert.deepEqual(remoteOnly.toolCapabilities(), { allowExec: true, allowMutations: false })
+
+      engine.saveTarget({ ...remote, host: 'another.example.invalid' })
+      assert.throws(() => engine.requireCapability('remote', 'allowExec'), /its own Allow exec/)
+      engine.saveTarget(remote)
+      assert.equal(grantState('allowExec', scope).granted, false)
+
+      const replacement = beginGrant('allowExec', scope)
+      assert.ok(replacement.pendingCommand)
+      assert.equal(spawnSync('bash', ['-c', replacement.pendingCommand]).status, 0)
+      assert.equal(checkGrant('allowExec', scope).granted, true)
+      revokeGrant('allowExec', scope)
+      await assert.rejects(runningApi.exec('example', 'true', 1000), /its own Allow exec/)
+      assert.deepEqual(remoteOnly.toolCapabilities(), { allowExec: false, allowMutations: false })
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

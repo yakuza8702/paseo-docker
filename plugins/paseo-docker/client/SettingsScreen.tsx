@@ -22,6 +22,8 @@ import { errorMessage } from './format'
 
 type Auth = 'agent' | 'key' | 'password'
 type Kind = 'local' | 'ssh'
+type Capability = 'allowMutations' | 'allowExec'
+const capabilityLabel = (capability: Capability): string => capability === 'allowExec' ? 'Allow exec' : 'Allow changes'
 
 interface TargetDraft {
   originalName: string
@@ -129,7 +131,7 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
   const [limits, setLimits] = useState<LimitsDraft>({ enabled: true, announceToAgent: true, dockerBin: 'docker', execTimeoutSec: '30', pollIntervalSec: '5', logTailDefault: '200', maxOutputKb: '512', allowProxyCommand: false })
   const [drafts, setDrafts] = useState<TargetDraft[]>([])
   const [dirtyTargets, setDirtyTargets] = useState(false)
-  const [pendingGrant, setPendingGrant] = useState<{ capability: 'allowMutations' | 'allowExec'; command: string; expiresAt: string } | null>(null)
+  const [pendingGrant, setPendingGrant] = useState<{ capability: Capability; target?: string; command: string; expiresAt: string } | null>(null)
 
   const refresh = (force = false): void => {
     loadConfig({}).then(value => {
@@ -158,17 +160,27 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
 
   useEffect(() => {
     if (pendingGrant === null || settings.status !== 'ready') return
+    let cancelled = false
     const timer = setInterval(() => {
-      grantCall({ capability: pendingGrant.capability, action: 'status' }).then((state: any) => {
+      if (Date.now() >= Date.parse(pendingGrant.expiresAt)) {
+        setPendingGrant(null)
+        setNotice('The grant request expired. Start a new request.')
+        return
+      }
+      grantCall({ capability: pendingGrant.capability, target: pendingGrant.target, action: 'status' }).then((state: any) => {
+        if (cancelled) return
         if (state?.granted === true) {
           setPendingGrant(null)
-          setNotice(`Grant loaded for ${pendingGrant.capability}.`)
+          setNotice(`${capabilityLabel(pendingGrant.capability)} granted for ${pendingGrant.target ?? 'local targets'}.`)
           refresh()
-          void settings.save({ ...settings.values, [pendingGrant.capability]: true }, settings.revision)
+          if (pendingGrant.target === undefined) void settings.save({ ...settings.values, [pendingGrant.capability]: true }, settings.revision)
         }
       }).catch(() => undefined)
     }, 1500)
-    return () => clearInterval(timer)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingGrant, settings.status])
 
@@ -238,7 +250,7 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
   }
 
   const updateDraft = (index: number, patch: Partial<TargetDraft>): void => {
-    setDrafts(previous => previous.map((draft, at) => at === index ? { ...draft, ...patch } : draft))
+    setDrafts(previous => previous.map((draft, at) => at === index ? { ...draft, ...patch, dirty: true } : draft))
     setDirtyTargets(true)
   }
 
@@ -253,31 +265,42 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
     setDirtyTargets(true)
   }
 
-  const requestCapability = (capability: 'allowMutations' | 'allowExec'): void => {
-    grantCall({ capability, action: 'status' }).then((state: any) => {
+  const requestCapability = (capability: Capability, target?: string): void => {
+    setError(null)
+    grantCall({ capability, target, action: 'begin' }).then((state: any) => {
       if (state?.granted === true) {
-        void settings.save({ ...values, [capability]: true }, settings.revision)
-        setNotice(`${capability} is already granted (${state.source}).`)
-        return
+        if (target === undefined) void settings.save({ ...values, [capability]: true }, settings.revision)
+        refresh()
+      } else if (state?.pendingCommand != null) {
+        setPendingGrant({ capability, target, command: state.pendingCommand, expiresAt: state.expiresAt ?? '' })
       }
-      return grantCall({ capability, action: 'begin' }).then((begun: any) => {
-        if (begun?.pendingCommand !== null && begun?.pendingCommand !== undefined) setPendingGrant({ capability, command: begun.pendingCommand, expiresAt: begun.expiresAt ?? '' })
-      })
     }).catch(cause => setError(errorMessage(cause)))
   }
 
-  const revoke = (capability: 'allowMutations' | 'allowExec'): void => {
-    grantCall({ capability, action: 'revoke' }).then(() => {
-      setNotice(`Grant revoked for ${capability}.`)
-      void settings.save({ ...values, [capability]: false }, settings.revision)
+  const revoke = (capability: Capability, target?: string): void => {
+    grantCall({ capability, target, action: 'revoke' }).then(() => {
+      setNotice(`${capabilityLabel(capability)} revoked for ${target ?? 'local targets'}.`)
+      if (target === undefined) void settings.save({ ...values, [capability]: false }, settings.revision)
+      setPendingGrant(current => current?.capability === capability && current?.target === target ? null : current)
       refresh()
     }).catch(cause => setError(errorMessage(cause)))
   }
 
-  const toggleCapability = (capability: 'allowMutations' | 'allowExec', next: boolean): void => {
+  const toggleCapability = (capability: Capability, next: boolean): void => {
     if (next) requestCapability(capability)
     else void settings.save({ ...values, [capability]: false }, settings.revision)
   }
+
+  const grantPrompt = pendingGrant === null ? null : (
+    <Section theme={theme} title={`Confirm ${capabilityLabel(pendingGrant.capability)} for ${pendingGrant.target ?? 'local targets'}`}>
+      <Text style={{ color: theme.colors.foreground }}>Run this command on the Paseo daemon host to confirm the grant.</Text>
+      <Text selectable style={{ color: theme.colors.foreground, fontFamily: 'monospace', fontSize: 11 }}>{pendingGrant.command}</Text>
+      <RowChecks theme={theme}>
+        <Btn theme={theme} label="Copy command" icon="Copy" compact onPress={() => { copyText(pendingGrant.command).then(() => setNotice('Command copied.')).catch(cause => setError(errorMessage(cause))) }} />
+        <Btn theme={theme} label="Close" compact onPress={() => setPendingGrant(null)} />
+      </RowChecks>
+    </Section>
+  )
 
   return (
     <View style={{ gap: 2 }}>
@@ -300,18 +323,17 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
         <Checkbox theme={theme} checked={limits.allowProxyCommand} label="Allow ProxyCommand for SSH connection-book entries" onPress={() => setLimits({ ...limits, allowProxyCommand: !limits.allowProxyCommand })} />
       </Section>
 
-      <Section theme={theme} title="Capability switches">
+      <Section theme={theme} title="Local capabilities">
         {config?.profile === 'dind' ? (
           <Banner theme={theme} tone="info">
             {config.localOnly
               ? 'DinD profile: this deployment allows local targets only. The Docker CLI and endpoint are set by the deployment.'
-              : 'DinD profile: SSH targets support read-only Docker troubleshooting. Changes and exec are available on the dedicated local engine. The Docker CLI and endpoint are set by the deployment.'}
+              : 'DinD profile: the dedicated local engine has automatic grants. Each SSH target has its own grants.'}
           </Banner>
         ) : null}
         <View style={{ gap: 8 }}>
           {(['allowMutations', 'allowExec'] as const).map(capability => {
             const grant = grantOf(capability)
-            const waiting = pendingGrant?.capability === capability ? pendingGrant : null
             const label = capability === 'allowMutations'
               ? 'Allow changes (start/stop/remove containers, pull / remove / prune images)'
               : 'Allow one-shot exec (panel command box and docker_exec; interactive container access is not gated by it)'
@@ -329,25 +351,11 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
                     ? `Granted ${grant.grantedAt === null ? 'by the launch environment' : grant.grantedAt}.`
                     : `Not granted: set ${grant?.envName ?? 'the launch variable'}=1, or run the command provided by Grant.`}
                 </Text>
-                {waiting === null ? null : (
-                  <View style={{ backgroundColor: theme.colors.surface1, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 8, padding: 9, gap: 6 }}>
-                    <Text selectable style={{ color: theme.colors.foreground, fontFamily: 'monospace', fontSize: 11 }}>{waiting.command}</Text>
-                    <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
-                      <Btn theme={theme} label="Copy command" icon="Copy" compact onPress={() => { copyText(waiting.command).then(() => setNotice('Command copied. Run it on the daemon host.')).catch(cause => setError(errorMessage(cause))) }} />
-                      <Btn theme={theme} label="Check now" compact onPress={() => {
-                        grantCall({ capability, action: 'status' }).then((state: any) => {
-                          if (state?.granted === true) { setPendingGrant(null); void settings.save({ ...values, [capability]: true }, settings.revision); refresh() }
-                          else setNotice('Not confirmed yet. Run the command on the daemon host, then check again.')
-                        }).catch(cause => setError(errorMessage(cause)))
-                      }} />
-                      <Btn theme={theme} label="Cancel" compact onPress={() => setPendingGrant(null)} />
-                    </View>
-                  </View>
-                )}
               </View>
             )
           })}
         </View>
+        {pendingGrant?.target === undefined ? grantPrompt : null}
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>The Docker socket is equivalent to root on the target host. Only enable these in a trusted environment.</Text>
       </Section>
 
@@ -391,6 +399,17 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
                   {draft.auth === 'password' ? <Cell label={draft.passwordSet ? 'Password (leave empty to keep)' : 'Password'} width="27%"><Field theme={theme} value={draft.password} onChangeText={value => updateDraft(index, { password: value })} placeholder="env:NAME or literal" secure /></Cell> : null}
                   <Cell label="Agent forwarding" width="16%"><Checkbox theme={theme} checked={draft.agentForward} label="Forward agent" onPress={() => updateDraft(index, { agentForward: !draft.agentForward })} /></Cell>
                 </Grid>
+              ) : null}
+              {draft.kind === 'ssh' && !draft.isNew && !draft.deleted && !draft.dirty ? (
+                <>
+                  <RowChecks theme={theme}>
+                    {(['allowExec', 'allowMutations'] as const).map(capability => {
+                      const enabled = config?.targets.find(target => target.name === draft.originalName)?.capabilities?.[capability] === true
+                      return <Checkbox key={capability} theme={theme} checked={enabled} label={capabilityLabel(capability)} onPress={() => enabled ? revoke(capability, draft.originalName) : requestCapability(capability, draft.originalName)} />
+                    })}
+                  </RowChecks>
+                  {pendingGrant?.target === draft.originalName ? grantPrompt : null}
+                </>
               ) : null}
             </View>
           ))}

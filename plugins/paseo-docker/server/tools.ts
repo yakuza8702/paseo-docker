@@ -429,7 +429,8 @@ export function createDockerTools(engine: DockerEngine) {
     },
   }))
 
-  if (engine.settings.allowMutations) {
+  const available = engine.toolCapabilities()
+  if (available.allowMutations) {
     tools.push(defineAgentTool({
       name: 'docker_action',
       title: 'Change a container state',
@@ -440,10 +441,9 @@ export function createDockerTools(engine: DockerEngine) {
         id: z.string().min(1).describe('Container name or ID.'),
       }),
       async execute({ target, action, id }) {
-        if (!engine.settings.allowMutations) return fail('Docker mutations are disabled; turn on "Allow mutations" in Settings → Plugins → Docker.')
         try {
           const result = await audited(
-            { capability: 'allowMutations', source: 'tool', action: `container.${action}`, target: engine.pickTarget(target).name, ref: id },
+            { capability: 'allowMutations', source: 'tool', action: `container.${action}`, target: engine.requireCapability(target, 'allowMutations').name, ref: id },
             () => engine.action(target, action, id),
           )
           return ok(`${action} ${id}: ${result.message}`, result)
@@ -459,10 +459,9 @@ export function createDockerTools(engine: DockerEngine) {
       description: 'Remove an image with docker image rm (without -f). Destructive: it fails when the image is referenced by a container or child image. Confirm the image and restate the consequences before running.',
       input: z.object({ target: targetParam, ref: z.string().min(1).describe('Image reference.') }),
       async execute({ target, ref }) {
-        if (!engine.settings.allowMutations) return fail('Docker mutations are disabled; turn on "Allow mutations" in Settings → Plugins → Docker.')
         try {
           const result = await audited(
-            { capability: 'allowMutations', source: 'tool', action: 'image.remove', target: engine.pickTarget(target).name, ref },
+            { capability: 'allowMutations', source: 'tool', action: 'image.remove', target: engine.requireCapability(target, 'allowMutations').name, ref },
             () => engine.imageRemove(target, ref),
           )
           return ok(`removed ${ref}: ${result.message}`, result)
@@ -478,10 +477,9 @@ export function createDockerTools(engine: DockerEngine) {
       description: 'Remove dangling (untagged) images with docker image prune -f. Deliberately without --all, so tagged images are never removed.',
       input: z.object({ target: targetParam }),
       async execute({ target }) {
-        if (!engine.settings.allowMutations) return fail('Docker mutations are disabled; turn on "Allow mutations" in Settings → Plugins → Docker.')
         try {
           const result = await audited(
-            { capability: 'allowMutations', source: 'tool', action: 'image.prune', target: engine.pickTarget(target).name },
+            { capability: 'allowMutations', source: 'tool', action: 'image.prune', target: engine.requireCapability(target, 'allowMutations').name },
             () => engine.imagePrune(target),
           )
           return ok(result.message, result)
@@ -501,10 +499,9 @@ export function createDockerTools(engine: DockerEngine) {
         timeoutSec: z.number().int().min(10).max(1800).optional().describe('Timeout in seconds (default 600).'),
       }),
       async execute({ target, ref, timeoutSec }) {
-        if (!engine.settings.allowMutations) return fail('Docker mutations are disabled; turn on "Allow mutations" in Settings → Plugins → Docker.')
         try {
           const result = await audited(
-            { capability: 'allowMutations', source: 'tool', action: 'image.pull', target: engine.pickTarget(target).name, ref },
+            { capability: 'allowMutations', source: 'tool', action: 'image.pull', target: engine.requireCapability(target, 'allowMutations').name, ref },
             () => engine.pullSnapshot(target, ref, timeoutSec),
             row => row.code === null ? undefined : `code=${String(row.code)}`,
           )
@@ -516,7 +513,7 @@ export function createDockerTools(engine: DockerEngine) {
     }))
   }
 
-  if (engine.settings.allowExec) {
+  if (available.allowExec) {
     tools.push(defineAgentTool({
       name: 'docker_exec',
       title: 'Run a command in a container',
@@ -528,10 +525,9 @@ export function createDockerTools(engine: DockerEngine) {
         timeoutSec: z.number().int().min(1).max(120).optional().describe('Timeout in seconds (default from settings, 30).'),
       }),
       async execute({ target, id, command, timeoutSec }) {
-        if (!engine.settings.allowExec) return fail('Docker exec is disabled; turn on "Allow exec" in Settings → Plugins → Docker.')
         try {
           const result = await audited(
-            { capability: 'allowExec', source: 'tool', action: 'exec', target: engine.pickTarget(target).name, ref: id },
+            { capability: 'allowExec', source: 'tool', action: 'exec', target: engine.requireCapability(target, 'allowExec').name, ref: id },
             () => engine.exec(target, id, command, timeoutSec),
             row => `code=${String(row.code)} cmd=${row.command}`,
           )

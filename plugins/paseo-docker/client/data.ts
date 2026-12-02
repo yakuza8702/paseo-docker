@@ -34,6 +34,7 @@ export interface DockerConfig {
     agentForward: boolean
     passwordSet: boolean
     passphraseSet: boolean
+    capabilities?: { allowMutations: boolean; allowExec: boolean }
   }[]
   hostKeys: { host: string; port: number; fingerprints: string[] }[]
   toolsRegistered: string[]

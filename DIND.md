@@ -101,10 +101,16 @@ same home volume. The Docker plugin allows connection tests, container and
 resource lists, inspect, logs, stats, and events over SSH. Remote commands
 use `docker` on the SSH host.
 
-The server enforces SSH read-only access for the panel, agent tools, and
-streaming commands. The DinD grants cover changes and exec on the dedicated
-local engine. Use the Paseo SSH plugin for an interactive shell on the
-remote host.
+SSH targets start with diagnostic access. After saving a target, use its
+**Allow exec** or **Allow changes** switch to request that capability. Run
+the confirmation command on the Paseo daemon host. Exec and changes have
+separate grants tied to the saved SSH target, so you can enable exec for
+troubleshooting while leaving lifecycle changes disabled. The server checks
+the selected target for panel actions, agent tools, and image pull streams.
+Exec runs inside the container and can modify it or access mounted resources.
+
+The automatic DinD grants cover the dedicated local engine. Use the Paseo SSH
+plugin for an interactive shell on the remote host.
 
 Startup creates a local target if none exists and reserves all saved target
 names. If exactly one local target exists, a tool call without a target

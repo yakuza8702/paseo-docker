@@ -80,8 +80,16 @@ The in-place grant is written to
 `$PASEO_HOME/plugin-paseo-docker/grants.json` (mode 0600) and can be revoked in
 the card. A launch-environment grant has no revocation button; remove the
 variable and restart the daemon. In the DinD profile the grant is written to
-`grants-dind.json` instead and applies only to local targets; see
+`grants-dind.json` instead and applies to local targets; see
 the repository root `docker-compose.dind.yml` and `DIND.md`.
+
+The local switches and launch-environment grants apply to local targets.
+Each saved SSH target has separate **Allow exec** and **Allow changes**
+switches. Both start off, including for previously saved SSH targets. Turn
+one on and run its confirmation command on the daemon host. Turn it off
+to revoke that capability. Replacing the saved connection or deleting the
+target clears its grants. Existing agents keep their tool list until they
+reopen, and every call checks the current grant.
 
 Destructive panel actions ask for a second confirmation. `docker rm` and
 `docker image rm` run **without `-f`**; images prune only dangling images;
@@ -163,9 +171,9 @@ base stack's non-root user, drops all capabilities and sets
 with `umask 077` on first start (`grants-dind.json` and the plugin settings).
 DinD creates a missing local target automatically and pins local Docker calls
 to `/usr/bin/docker` and the deployment endpoint. SSH targets use the remote
-host's `docker` for read-only diagnostics, including logs and stats. Docker
-changes and exec grants apply to local targets. The default profile uses its
-own grant file.
+host's `docker` for diagnostics, including logs and stats. Each SSH target
+requires its own grants for changes and exec. The default profile uses its
+own local grant file.
 
 For a privilege-free engine, install Sysbox CE and use the independent
 overlay:

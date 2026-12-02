@@ -56,7 +56,7 @@ import {
   volumesRpc,
 } from './shared/contracts'
 import { EMPTY_DOCKER_VALUES, dockerSettings, type DockerSettingsValues } from './shared/settings'
-import type { HostKeyRecord, TargetSummary } from './shared/types'
+import type { HostKeyRecord } from './shared/types'
 import { DockerEngine } from './server/engine'
 import { auditCapabilityUse, audited } from './server/audit'
 import { parseContainerEvent, parseStatsJson } from './server/docker'
@@ -80,12 +80,12 @@ import { createDockerTools } from './server/tools'
 
 const DOCKER_GUIDANCE = [
   'The Paseo Docker plugin is installed on this host: the Docker sidebar item opens containers, images, compose projects, networks and volumes for the local machine and for SSH targets.',
-  'Read-only by default. Container start/stop/restart/remove, image remove/prune/pull, network and volume remove/prune need the user to turn on "Allow mutations"; the one-shot docker_exec tool needs "Allow exec". Those switches also need an out-of-band host grant, so the related tools are not attached without it.',
+  'Read-only by default. Container start/stop/restart/remove, image remove/prune/pull, network and volume remove/prune need the user to turn on "Allow mutations"; the one-shot docker_exec tool needs "Allow exec". Local switches require a host grant. SSH targets require independent grants, which are checked on every call.',
   'Tools: docker_targets lists targets (probe:true checks the daemon); docker_connect_local adds this machine as a local target; docker_ps lists containers (target:"*" groups every target); docker_attention ranks unhealthy, restarting, OOM-killed, non-zero-exit and dead containers; docker_inspect reads authoritative details; docker_logs reads the tail; docker_logs_grep searches all history server-side; docker_stats reads a snapshot; docker_events reads an event window; docker_images, docker_image_inspect, docker_networks and docker_volumes list the rest. docker_action, docker_image_remove, docker_image_prune, docker_image_pull and docker_exec appear only with their switch and grant in place.',
   'Troubleshooting order: docker_attention (target:"*" when unsure which machine) -> docker_ps -> docker_logs (the tail is usually enough) -> docker_logs_grep (pattern/since/until for deep history) -> docker_inspect -> docker_stats -> docker_events; for images docker_images -> docker_image_inspect.',
   'Confirm the target container and restate the consequences before a destructive action. The Docker socket is equivalent to root on the target engine, so never perform a mutation the user did not ask for. Network and volume removal/pruning are panel-only and have no agent tools.',
   ...(dindProfile()
-    ? ['This daemon runs the DinD profile: mutation and exec grants apply only to the dedicated local engine. Configured SSH targets support read-only Docker diagnostics. The local Docker CLI is pinned to /usr/bin/docker and the deployment endpoint.']
+    ? ['This daemon runs the DinD profile: the automatically provisioned grants apply to the dedicated local engine. SSH targets require their own grants for Docker changes and exec. The local Docker CLI is pinned to /usr/bin/docker and the deployment endpoint.']
     : []),
 ].join(' ')
 
@@ -172,24 +172,6 @@ export default function contribute(server: PluginServerContext) {
     }
   }
 
-  const requireMutations = (): void => {
-    if (!values.allowMutations) {
-      throw new Error('Docker mutations are disabled. Turn on "Allow mutations" in Settings → Plugins → Docker, then retry.')
-    }
-    if (!capabilityGranted('allowMutations')) {
-      throw new Error('Docker mutations have no host grant. Open Settings → Plugins → Docker and run the grant command, or set PASEO_DOCKER_ALLOW_MUTATIONS=1 in the daemon environment.')
-    }
-  }
-
-  const requireExec = (): void => {
-    if (!values.allowExec) {
-      throw new Error('Docker exec is disabled. Turn on "Allow exec" in Settings → Plugins → Docker, then retry.')
-    }
-    if (!capabilityGranted('allowExec')) {
-      throw new Error('Docker exec has no host grant. Open Settings → Plugins → Docker and run the grant command, or set PASEO_DOCKER_ALLOW_EXEC=1 in the daemon environment.')
-    }
-  }
-
   /** Register an RPC behind the master switch (config is the way back in). */
   const handle = (contract: { name: string }, handler: (input: any, context: any) => any): void => {
     const always = new Set([
@@ -239,9 +221,12 @@ export default function contribute(server: PluginServerContext) {
   /* --------------------------------------------------------- config/targets */
 
   server.handle(configRpc, async () => ({
-    targets: engine.targets().map(summarizeTarget) as TargetSummary[],
+    targets: engine.targets().map(target => ({
+      ...summarizeTarget(target),
+      ...(target.kind === 'ssh' ? { capabilities: engine.sshCapabilities(target.name) } : {}),
+    })),
     hostKeys: (localOnly() ? [] : listHostKeys()) as HostKeyRecord[],
-    toolsRegistered: values.enabled ? toolsFor(effective()) : [],
+    toolsRegistered: values.enabled ? toolsFor(engine.toolCapabilities()) : [],
     storagePath: storePath(),
     sshBookAvailable: localOnly() ? false : engine.books().size > 0,
     profile: (dindProfile() ? 'dind' : 'default') as 'default' | 'dind',
@@ -277,12 +262,13 @@ export default function contribute(server: PluginServerContext) {
 
   handle(hostKeysRemoveRpc, async ({ host, port }) => ({ ok: hostKeyStore().remove(host, port) }))
 
-  handle(grantRpc, async ({ capability, action }) => {
+  handle(grantRpc, async ({ capability, action, target }) => {
+    const scope = target === undefined ? undefined : engine.sshGrantScope(target)
     const state = action === 'begin'
-      ? beginGrant(capability)
+      ? beginGrant(capability, scope)
       : action === 'revoke'
-        ? revokeGrant(capability)
-        : checkGrant(capability)
+        ? revokeGrant(capability, scope)
+        : checkGrant(capability, scope)
     // A grant completing or being revoked changes effective capability at once,
     // including for tool definitions already attached to an open agent.
     engine.setSettings(effective())
@@ -335,8 +321,7 @@ export default function contribute(server: PluginServerContext) {
   /* ------------------------------------------------------------ mutate RPCs */
 
   handle(actionRpc, async ({ target, action, id }) => {
-    requireMutations()
-    const picked = engine.pickTarget(target)
+    const picked = engine.requireCapability(target, 'allowMutations')
     return {
       result: await audited(
         { capability: 'allowMutations', source: 'rpc', action: `container.${action}` as any, target: picked.name, ref: id },
@@ -346,8 +331,7 @@ export default function contribute(server: PluginServerContext) {
   })
 
   handle(imageRemoveRpc, async ({ target, ref }) => {
-    requireMutations()
-    const picked = engine.pickTarget(target)
+    const picked = engine.requireCapability(target, 'allowMutations')
     return {
       result: await audited(
         { capability: 'allowMutations', source: 'rpc', action: 'image.remove', target: picked.name, ref },
@@ -357,8 +341,7 @@ export default function contribute(server: PluginServerContext) {
   })
 
   handle(imagePruneRpc, async ({ target }) => {
-    requireMutations()
-    const picked = engine.pickTarget(target)
+    const picked = engine.requireCapability(target, 'allowMutations')
     return {
       result: await audited(
         { capability: 'allowMutations', source: 'rpc', action: 'image.prune', target: picked.name },
@@ -368,8 +351,7 @@ export default function contribute(server: PluginServerContext) {
   })
 
   handle(pullSnapshotRpc, async ({ target, ref, timeoutSec }) => {
-    requireMutations()
-    const picked = engine.pickTarget(target)
+    const picked = engine.requireCapability(target, 'allowMutations')
     return {
       result: await audited(
         { capability: 'allowMutations', source: 'rpc', action: 'image.pull', target: picked.name, ref },
@@ -379,8 +361,7 @@ export default function contribute(server: PluginServerContext) {
   })
 
   handle(networkRemoveRpc, async ({ target, name }) => {
-    requireMutations()
-    const picked = engine.pickTarget(target)
+    const picked = engine.requireCapability(target, 'allowMutations')
     return {
       result: await audited(
         { capability: 'allowMutations', source: 'rpc', action: 'network.remove', target: picked.name, ref: name },
@@ -390,8 +371,7 @@ export default function contribute(server: PluginServerContext) {
   })
 
   handle(networkPruneRpc, async ({ target }) => {
-    requireMutations()
-    const picked = engine.pickTarget(target)
+    const picked = engine.requireCapability(target, 'allowMutations')
     return {
       result: await audited(
         { capability: 'allowMutations', source: 'rpc', action: 'network.prune', target: picked.name },
@@ -401,8 +381,7 @@ export default function contribute(server: PluginServerContext) {
   })
 
   handle(volumeRemoveRpc, async ({ target, name }) => {
-    requireMutations()
-    const picked = engine.pickTarget(target)
+    const picked = engine.requireCapability(target, 'allowMutations')
     return {
       result: await audited(
         { capability: 'allowMutations', source: 'rpc', action: 'volume.remove', target: picked.name, ref: name },
@@ -412,8 +391,7 @@ export default function contribute(server: PluginServerContext) {
   })
 
   handle(volumePruneRpc, async ({ target }) => {
-    requireMutations()
-    const picked = engine.pickTarget(target)
+    const picked = engine.requireCapability(target, 'allowMutations')
     return {
       result: await audited(
         { capability: 'allowMutations', source: 'rpc', action: 'volume.prune', target: picked.name },
@@ -423,8 +401,7 @@ export default function contribute(server: PluginServerContext) {
   })
 
   handle(execRpc, async ({ target, id, command, timeoutSec }) => {
-    requireExec()
-    const picked = engine.pickTarget(target)
+    const picked = engine.requireCapability(target, 'allowExec')
     return {
       result: await audited(
         { capability: 'allowExec', source: 'rpc', action: 'exec', target: picked.name, ref: id },
@@ -531,14 +508,13 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(pullWatch, ({ target, ref }, { push, signal }) => {
     requireEnabled()
-    requireMutations()
+    const picked = engine.requireCapability(target, 'allowMutations')
     let closed = false
     let chain = Promise.resolve()
     const send = (event: any): void => {
       if (closed) return
       chain = chain.then(() => push(event)).catch(() => undefined)
     }
-    const picked = engine.pickTarget(target)
     const fields = { capability: 'allowMutations' as const, source: 'rpc' as const, action: 'image.pull' as const, target: picked.name, ref }
     auditCapabilityUse({ ...fields, event: 'start' })
     const stdout = lineSplitter(line => send({ kind: 'line', channel: 'stdout', text: line }), true)

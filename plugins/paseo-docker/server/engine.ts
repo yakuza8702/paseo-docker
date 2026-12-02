@@ -8,6 +8,7 @@
  */
 
 import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { delimiter, join } from 'node:path'
 
 /* The settings shape the engine consumes. Kept structural so this module does
@@ -47,6 +48,7 @@ import type {
 } from '../shared/types'
 import { DIND_DOCKER_BIN, dindLocalEndpoint } from './dind'
 import { DockerApi, assertBin, assertSince, createRemoteExec, createRunner } from './docker'
+import { capabilityGranted, clearSshGrants, type Capability, type SshGrantScope } from './grants'
 import { assertTargetAllowed, dindProfile, filterTargets } from './scope'
 import type { BookSpec } from './store'
 import {
@@ -117,13 +119,18 @@ export class DockerEngine {
     assertTargetAllowed(input)
     const existing = findTarget(input.name.trim())
     if (existing !== undefined) assertTargetAllowed(existing)
-    return saveTargetRecord(input)
+    const saved = saveTargetRecord(input)
+    if (existing?.kind === 'ssh' && JSON.stringify(summarizeTarget(existing)) !== JSON.stringify(summarizeTarget(saved))) {
+      clearSshGrants(this.targetSlot(existing.name))
+    }
+    return saved
   }
 
   /** Delete a target; a hidden SSH record is not removable under local-only scope. */
   deleteTarget(name: string): boolean {
     const existing = findTarget(name)
     if (existing !== undefined) assertTargetAllowed(existing)
+    if (existing?.kind === 'ssh') clearSshGrants(this.targetSlot(existing.name))
     return deleteTargetRecord(name)
   }
 
@@ -213,6 +220,66 @@ export class DockerEngine {
     return spec
   }
 
+  private targetSlot(name: string): string {
+    return createHash('sha256').update(name).digest('hex')
+  }
+
+  private sshBin(): string {
+    return dindProfile() ? 'docker' : assertBin(this.current.dockerBin)
+  }
+
+  private scopeForSpec(name: string, spec: any): SshGrantScope {
+    const endpoint = ({ host, port, username, auth, keyPath }: typeof spec) => ({ host, port, username, auth, keyPath })
+    const identity = JSON.stringify({
+      name, bin: this.sshBin(), endpoint: endpoint(spec), agentForward: spec.agentForward,
+      ...(spec.jump === undefined ? {} : { jump: endpoint(spec.jump) }),
+      proxyCommand: spec.proxyCommand,
+    })
+    return { slot: this.targetSlot(name), identity: createHash('sha256').update(identity).digest('hex') }
+  }
+
+  sshGrantScope(name: string): SshGrantScope {
+    const target = this.pickTarget(name)
+    return this.scopeForSpec(target.name, this.sshSpec(target, this.books()))
+  }
+
+  sshCapabilities(name: string): { allowMutations: boolean; allowExec: boolean } {
+    try {
+      const scope = this.sshGrantScope(name)
+      return { allowMutations: capabilityGranted('allowMutations', scope), allowExec: capabilityGranted('allowExec', scope) }
+    } catch {
+      return { allowMutations: false, allowExec: false }
+    }
+  }
+
+  toolCapabilities(): { allowMutations: boolean; allowExec: boolean } {
+    const capabilities = { allowMutations: this.current.allowMutations, allowExec: this.current.allowExec }
+    for (const target of this.targets()) {
+      if (target.kind !== 'ssh') continue
+      const ssh = this.sshCapabilities(target.name)
+      capabilities.allowMutations ||= ssh.allowMutations
+      capabilities.allowExec ||= ssh.allowExec
+    }
+    return capabilities
+  }
+
+  requireCapability(name: string | undefined, capability: Capability): DockerTarget {
+    const target = this.pickTarget(name)
+    if (target.kind === 'ssh') {
+      const scope = this.scopeForSpec(target.name, this.sshSpec(target, this.books()))
+      this.requireSshGrant(target.name, scope, capability)
+    } else if (!this.current[capability] || !capabilityGranted(capability)) {
+      throw new Error(`The local Docker target requires ${capability === 'allowExec' ? 'Allow exec' : 'Allow changes'} and a host grant in Settings → Plugins → Docker.`)
+    }
+    return target
+  }
+
+  private requireSshGrant(name: string, scope: SshGrantScope, capability: Capability): void {
+    if (!capabilityGranted(capability, scope)) {
+      throw new Error(`SSH target "${name}" requires its own ${capability === 'allowExec' ? 'Allow exec' : 'Allow changes'} grant in Settings → Plugins → Docker.`)
+    }
+  }
+
   /** Build one API bound to a target, with limits from the current settings. */
   apiFor(name?: string, signal?: AbortSignal): ResolvedApi {
     if (this.current.enabled === false) {
@@ -224,15 +291,15 @@ export class DockerEngine {
       ? { name: target.name, kind: 'ssh' as const, spec: this.sshSpec(target, books) }
       : { name: target.name, kind: 'local' as const }
     const pinnedLocal = target.kind === 'local' && dindProfile()
-    const readOnlySsh = target.kind === 'ssh' && dindProfile()
     const localPin = pinnedLocal ? dindLocalEndpoint() : undefined
-    const bin = pinnedLocal ? DIND_DOCKER_BIN : readOnlySsh ? 'docker' : assertBin(this.current.dockerBin)
+    const bin = pinnedLocal ? DIND_DOCKER_BIN : target.kind === 'ssh' ? this.sshBin() : assertBin(this.current.dockerBin)
+    const scope = resolved.kind === 'ssh' ? this.scopeForSpec(resolved.name, resolved.spec) : undefined
     const runner = createRunner({
       target: resolved,
       remote: this.remote,
       logger: this.logger,
       signal,
-      readOnlySsh,
+      authorizeSsh: scope === undefined ? undefined : (capability: Capability) => this.requireSshGrant(target.name, scope, capability),
       ...(localPin === undefined ? {} : { localPin }),
     })
     const api = new DockerApi(runner, bin, {

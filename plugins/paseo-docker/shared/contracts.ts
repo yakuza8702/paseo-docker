@@ -31,6 +31,7 @@ export const grantRpc = defineRpc({
   input: z.object({
     capability: z.enum(['allowMutations', 'allowExec']),
     action: z.enum(['status', 'begin', 'revoke']),
+    target: targetName.optional(),
   }),
   output: z.any(),
 })
