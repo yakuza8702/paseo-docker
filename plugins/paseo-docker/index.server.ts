@@ -85,7 +85,7 @@ const DOCKER_GUIDANCE = [
   'Troubleshooting order: docker_attention (target:"*" when unsure which machine) -> docker_ps -> docker_logs (the tail is usually enough) -> docker_logs_grep (pattern/since/until for deep history) -> docker_inspect -> docker_stats -> docker_events; for images docker_images -> docker_image_inspect.',
   'Confirm the target container and restate the consequences before a destructive action. The Docker socket is equivalent to root on the target engine, so never perform a mutation the user did not ask for. Network and volume removal/pruning are panel-only and have no agent tools.',
   ...(dindProfile()
-    ? ['This daemon runs the DinD profile: only the dedicated local engine is exposed; SSH targets are hidden and refused, and the mutation/exec grants are scoped to that engine. The Docker CLI is pinned to /usr/bin/docker with an explicit deployment endpoint; DOCKER_CONTEXT and user Docker config are not used.']
+    ? ['This daemon runs the DinD profile: mutation and exec grants apply only to the dedicated local engine. Configured SSH targets support read-only Docker diagnostics. The local Docker CLI is pinned to /usr/bin/docker and the deployment endpoint.']
     : []),
 ].join(' ')
 

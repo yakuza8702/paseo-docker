@@ -1,19 +1,9 @@
 /**
  * DinD profile scope.
  *
- * The Docker plugin's grants are daemon-wide by design: a host grant enables
- * the capability for every target the plugin can see. The DinD compose profile
- * sets PASEO_DOCKER_DIND=1 and preauthorizes the two capabilities for its
- * dedicated local engine. This module is the single server-side switch that
- * keeps that preauthorization local:
- *
- *   - only local targets are listed and resolvable;
- *   - saving an SSH target is refused;
- *   - the profile uses its own grant file (grants-dind.json), so a grant
- *     provisioned here is invisible to a daemon started without the profile.
- *
- * PASEO_DOCKER_LOCAL_ONLY=1 enables the target restriction without the
- * grant-file split, for an operator-managed local-only deployment.
+ * DinD has its own grants and pins its local Docker endpoint. Its SSH runners
+ * allow diagnostics only. PASEO_DOCKER_LOCAL_ONLY=1 additionally hides and
+ * refuses SSH targets in either profile.
  */
 
 const TRUTHY = new Set(['1', 'true', 'yes', 'on'])
@@ -30,7 +20,7 @@ export function dindProfile(): boolean {
 
 /** True when only the daemon machine's local engine may be used. */
 export function localOnly(): boolean {
-  return dindProfile() || envTruthy('PASEO_DOCKER_LOCAL_ONLY')
+  return envTruthy('PASEO_DOCKER_LOCAL_ONLY')
 }
 
 export function isLocalTarget(target: { kind?: string } | null | undefined): boolean {

@@ -1252,6 +1252,9 @@ export class DockerApi {
         throw new Error(`${what} failed (${this.runner.label}): ${firstLine(result.stderr, result.stdout, result.code)}`);
     }
 }
+const DIAGNOSTIC_COMMANDS = new Set(['version', 'ps', 'inspect', 'stats', 'events', 'images', 'history', 'logs']);
+const DIAGNOSTIC_SUBCOMMANDS = new Set(['image inspect', 'network ls', 'network inspect', 'system df', 'volume ls', 'volume inspect']);
+
 export function createRunner(options) {
     const { target, remote, logger } = options;
     const signal = options.signal;
@@ -1272,10 +1275,24 @@ export function createRunner(options) {
     const spec = target.spec;
     if (spec === undefined)
         throw new Error(`target ${target.name} has no SSH spec`);
+    // Apply this at the SSH transport boundary for RPCs, tools and streams.
+    const checkCommand = (argv) => {
+        const [bin, command, subcommand] = argv;
+        if (options.readOnlySsh && (bin !== 'docker' || (!DIAGNOSTIC_COMMANDS.has(command)
+            && !DIAGNOSTIC_SUBCOMMANDS.has(`${command} ${subcommand}`)))) {
+            throw new Error(`SSH Docker target "${target.name}" is read-only in the DinD profile. Docker changes and exec are available on local targets.`);
+        }
+    };
     return {
         label: `${sshTarget(spec)} (${target.name})`,
-        run: (argv, runOptions) => remote.run(spec, argv, withSignal(runOptions)),
-        stream: (argv, handlers, signal_) => remote.stream(spec, argv, handlers, signal_),
+        run: async (argv, runOptions) => {
+            checkCommand(argv);
+            return await remote.run(spec, argv, withSignal(runOptions));
+        },
+        stream: async (argv, handlers, signal_) => {
+            checkCommand(argv);
+            return await remote.stream(spec, argv, handlers, signal_);
+        },
     };
 }
 export function createRemoteExec(logger, store, options) {

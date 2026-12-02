@@ -72,7 +72,7 @@ function provision(home: string, enabled: string): { status: number | null; stdo
   }) as unknown as { status: number | null; stdout: string; stderr: string }
 }
 
-test('the DinD scope exposes and resolves only the local target', () => {
+test('DinD exposes SSH targets while an explicit local-only scope hides and protects them', () => {
   const home = makeHome()
   try {
     withEnv('PASEO_HOME', home, () => {
@@ -89,30 +89,29 @@ test('the DinD scope exposes and resolves only the local target', () => {
 
       withEnv('PASEO_DOCKER_DIND', '1', () => {
         assert.equal(dindProfile(), true)
-        assert.equal(localOnly(), true)
-        assert.deepEqual(engine.targets().map(target => target.name), ['local'])
-        assert.deepEqual(filterTargets([{ kind: 'local' }, { kind: 'ssh' }]).map(target => target.kind), ['local'])
-        assert.throws(() => assertTargetAllowed({ kind: 'ssh', name: 'remote' }), /only the local engine/)
-        assert.throws(() => engine.pickTarget('remote'), /unknown Docker target/)
-        assert.equal(engine.pickTarget('local').name, 'local')
-        assert.throws(
-          () => engine.saveTarget({ name: 'remote-2', kind: 'ssh', host: 'example.invalid', username: 'tester' }),
-          /only the local engine/,
-        )
-        assert.throws(() => engine.deleteTarget('remote'), /only the local engine/)
-        assert.throws(
-          () => engine.saveTarget({ name: 'remote', kind: 'local', port: 22, auth: 'agent' }),
-          /only the local engine/,
-        )
-        engine.saveTarget({ name: 'local-2', kind: 'local', port: 22, auth: 'agent' })
-        assert.deepEqual(engine.targets().map(target => target.name).sort(), ['local', 'local-2'])
+        assert.equal(localOnly(), false)
+        assert.deepEqual(engine.targets().map(target => target.name).sort(), ['local', 'remote'])
+        assert.equal(engine.pickTarget('remote').kind, 'ssh')
+        assert.equal(engine.pickTarget().name, 'local')
+        const added = engine.saveTarget({ name: 'remote-2', kind: 'ssh', host: 'example.invalid', username: 'tester' })
+        assert.equal(added.kind, 'ssh')
+        assert.equal(engine.deleteTarget(added.name), true)
+
+        withEnv('PASEO_DOCKER_LOCAL_ONLY', '1', () => {
+          assert.equal(localOnly(), true)
+          assert.deepEqual(engine.targets().map(target => target.name), ['local'])
+          assert.throws(() => engine.pickTarget('remote'), /unknown Docker target/)
+          assert.throws(() => engine.saveTarget(added), /only the local engine/)
+          assert.throws(() => engine.deleteTarget('remote'), /only the local engine/)
+          assert.throws(() => engine.saveTarget({ name: ' remote ', kind: 'local' }), /only the local engine/)
+        })
       })
 
       withEnv('PASEO_DOCKER_DIND', undefined, () => {
         withEnv('PASEO_DOCKER_LOCAL_ONLY', '1', () => {
           assert.equal(dindProfile(), false)
           assert.equal(localOnly(), true)
-          assert.deepEqual(engine.targets().map(target => target.name).sort(), ['local', 'local-2'])
+          assert.deepEqual(engine.targets().map(target => target.name), ['local'])
           assert.equal(grantsPath().endsWith('/grants.json'), true)
         })
       })
@@ -122,7 +121,7 @@ test('the DinD scope exposes and resolves only the local target', () => {
   }
 })
 
-test('DinD ensures a local target and reserves hidden SSH names', async () => {
+test('DinD ensures a local target and reserves saved SSH names', async () => {
   const home = makeHome()
   const previous = {
     PASEO_HOME: process.env.PASEO_HOME,
@@ -136,31 +135,69 @@ test('DinD ensures a local target and reserves hidden SSH names', async () => {
 
     saveTarget({ name: 'local', kind: 'ssh', host: 'example.invalid', username: 'tester', port: 22, auth: 'agent' })
     const engine = new DockerEngine(SETTINGS as any)
-    assert.equal(engine.targets().length, 0)
+    assert.deepEqual(engine.targets().map(target => target.name), ['local'])
 
     const ensured = engine.ensureLocalTarget()
     assert.deepEqual(ensured, { name: 'local-2', created: true })
-    assert.deepEqual(engine.targets().map(target => target.name), ['local-2'])
+    assert.deepEqual(engine.targets().map(target => target.name).sort(), ['local', 'local-2'])
     assert.equal(engine.pickTarget().name, 'local-2')
     assert.equal(listTargets().find(target => target.name === 'local')?.kind, 'ssh')
-
-    assert.throws(
-      () => engine.saveTarget({ name: 'local', kind: 'local', port: 22, auth: 'agent' }),
-      /only the local engine/,
-    )
-    assert.throws(() => engine.deleteTarget('local'), /only the local engine/)
 
     const connected = await engine.connectLocal()
     assert.equal(connected.name, 'local-2')
     assert.equal(connected.created, false)
     assert.equal(engine.deleteTarget('local-2'), true)
-    assert.equal(engine.targets().length, 0)
+    assert.deepEqual(engine.targets().map(target => target.name), ['local'])
     assert.equal(listTargets().find(target => target.name === 'local')?.kind, 'ssh')
   } finally {
     for (const [name, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[name]
       else process.env[name] = value
     }
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('DinD SSH permits diagnostic commands and denies changes before connecting', async () => {
+  const target = { name: 'remote', kind: 'ssh', spec: { host: 'example.invalid', port: 22, username: 'tester' } }
+  const calls: string[][] = []
+  const capture = async (_spec: unknown, argv: string[]) => { calls.push(argv) }
+  const remote = { run: capture, stream: capture }
+  const handlers = { onStdout() {}, onStderr() {} }
+  const runner = createRunner({ target, remote, readOnlySsh: true })
+  const diagnostic = ['docker', 'network', 'inspect', 'my-network']
+  const follow = ['docker', 'logs', '--follow', 'example']
+
+  await runner.run(diagnostic, {})
+  await runner.stream(follow, handlers, undefined)
+  for (const command of [
+    ['docker', 'start', 'example'],
+    ['docker', 'exec', 'example', 'sh'],
+    ['docker', 'pull', 'alpine'],
+    ['docker', 'image', 'rm', 'alpine'],
+    ['docker', 'network', 'prune', '-f'],
+    ['docker', 'volume', 'rm', 'example'],
+    ['docker', 'system', 'prune'],
+    ['custom-cli', 'ps'],
+  ]) {
+    await assert.rejects(runner.run(command, {}), /read-only in the DinD profile/)
+    await assert.rejects(runner.stream(command, handlers, undefined), /read-only in the DinD profile/)
+  }
+  assert.deepEqual(calls, [diagnostic, follow])
+
+  const standard = createRunner({ target, remote })
+  await standard.run(['docker', 'start', 'example'], {})
+  assert.deepEqual(calls.at(-1), ['docker', 'start', 'example'])
+
+  const home = makeHome()
+  try {
+    const remoteApi = withEnv('PASEO_HOME', home, () => withEnv('PASEO_DOCKER_DIND', '1', () => {
+      seedTargets()
+      return new DockerEngine(SETTINGS).apiFor('remote').api
+    }))
+    await assert.rejects(remoteApi.exec('example', 'true', 1000), /read-only in the DinD profile/)
+    await assert.rejects(remoteApi.pullStream('alpine', handlers, undefined), /read-only in the DinD profile/)
+  } finally {
     rmSync(home, { recursive: true, force: true })
   }
 })
@@ -414,8 +451,10 @@ test('compose, Dockerfile and workflow keep the DinD profiles constrained', () =
   assert.ok(app.volumes.includes('dind-sock:/run/paseo-dind:ro'))
   assert.deepEqual(app.ports, ['127.0.0.1:6767:6767', '127.0.0.1:53682:53682'])
   assert.equal(JSON.stringify(app.volumes).includes('/var/run/docker.sock'), false)
-  assert.ok(app.cap_drop.includes('ALL'))
-  assert.ok(app.security_opt.includes('no-new-privileges:true'))
+  assert.ok(base.services.paseo.cap_drop.includes('ALL'))
+  assert.ok(base.services.paseo.security_opt.includes('no-new-privileges:true'))
+  assert.equal(app.cap_drop, undefined)
+  assert.equal(app.security_opt, undefined)
 
   const sysEngine = sysbox.services.dind
   assert.equal(sysEngine.runtime, 'sysbox-runc')
@@ -453,6 +492,8 @@ test('compose, Dockerfile and workflow keep the DinD profiles constrained', () =
   assert.deepEqual(sysApp.ports, ['127.0.0.1:6767:6767', '127.0.0.1:53682:53682'])
   assert.equal(sysApp.depends_on.dind.condition, 'service_healthy')
   assert.equal(sysApp.depends_on['dind-certs-init'].condition, 'service_completed_successfully')
+  assert.equal(sysApp.cap_drop, undefined)
+  assert.equal(sysApp.security_opt, undefined)
   assert.equal(JSON.stringify(sysApp.volumes).includes('dind-sock'), false)
   assert.equal(JSON.stringify(sysApp.volumes).includes('dind-certs:/certs'), false)
   assert.equal(JSON.stringify(sysbox).includes('dind-sock'), false)
@@ -483,8 +524,8 @@ test('compose, Dockerfile and workflow keep the DinD profiles constrained', () =
   assert.match(workflow, /docker exec paseo docker run --rm hello-world/)
   assert.doesNotMatch(workflow, /docker exec -u /)
   assert.match(workflow, /paseo plugin ls --json/)
-  assert.match(workflow, /--arg src "\/opt\/paseo-plugins\/paseo-docker"/)
-  assert.match(workflow, /--arg slug "paseo-docker"/)
+  assert.match(workflow, /"\/opt\/paseo-plugins\/" \+ \$slug/)
+  assert.match(workflow, /bundled_running\("paseo-docker"\)/)
   assert.match(workflow, /\.status == "running" and \.path == \$src/)
   assert.match(workflow, /allowMutations/)
   assert.match(workflow, /allowExec/)

@@ -290,7 +290,7 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
           <Checkbox theme={theme} checked={limits.announceToAgent} label="Announce capabilities to the agent" onPress={() => setLimits({ ...limits, announceToAgent: !limits.announceToAgent })} />
         </RowChecks>
         <Grid>
-          <Cell label="docker CLI" hint="docker by default; for podman put podman"><Field theme={theme} value={limits.dockerBin} onChangeText={value => setLimits({ ...limits, dockerBin: value })} /></Cell>
+          <Cell label="docker CLI" hint={config?.profile === 'dind' ? 'Local uses the deployment CLI. SSH uses docker on the remote host.' : 'docker by default; for podman put podman'}><Field theme={theme} editable={config?.profile !== 'dind'} value={config?.profile === 'dind' ? 'docker' : limits.dockerBin} onChangeText={value => setLimits({ ...limits, dockerBin: value })} /></Cell>
           <Cell label="Stats refresh interval (seconds)"><Field theme={theme} value={limits.pollIntervalSec} onChangeText={value => setLimits({ ...limits, pollIntervalSec: value })} /></Cell>
           <Cell label="Default log rows" hint="Initial value of LINES; adjustable in the log panel"><Field theme={theme} value={limits.logTailDefault} onChangeText={value => setLimits({ ...limits, logTailDefault: value })} /></Cell>
           <Cell label="Output limit (KB)" hint="Byte cap for a single command; live streams are not capped"><Field theme={theme} value={limits.maxOutputKb} onChangeText={value => setLimits({ ...limits, maxOutputKb: value })} /></Cell>
@@ -303,7 +303,9 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
       <Section theme={theme} title="Capability switches">
         {config?.profile === 'dind' ? (
           <Banner theme={theme} tone="info">
-            DinD profile: the preauthorized grants apply only to the dedicated local engine. SSH targets are hidden and refused; the Docker CLI and endpoint are pinned by the deployment, so the Docker CLI field is ignored here.
+            {config.localOnly
+              ? 'DinD profile: this deployment allows local targets only. The Docker CLI and endpoint are set by the deployment.'
+              : 'DinD profile: SSH targets support read-only Docker troubleshooting. Changes and exec are available on the dedicated local engine. The Docker CLI and endpoint are set by the deployment.'}
           </Banner>
         ) : null}
         <View style={{ gap: 8 }}>

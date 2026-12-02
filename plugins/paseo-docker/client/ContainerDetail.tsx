@@ -119,12 +119,13 @@ function LiveStats({ theme, target, id, onStats, onEnd, onError }: {
   return null
 }
 
-export function ContainerDetailScreen({ theme, target, id, name, allowExec, execTimeoutSec, pollIntervalSec, logTailDefault, agentId, initialTab, onBack }: {
+export function ContainerDetailScreen({ theme, target, id, name, allowExec, remoteReadOnly, execTimeoutSec, pollIntervalSec, logTailDefault, agentId, initialTab, onBack }: {
   theme: Theme
   target: string
   id: string
   name: string
   allowExec: boolean
+  remoteReadOnly: boolean
   execTimeoutSec: number
   pollIntervalSec: number
   logTailDefault: number
@@ -238,7 +239,7 @@ export function ContainerDetailScreen({ theme, target, id, name, allowExec, exec
                 <Field theme={theme} name="User" value={detail.user} mono />
                 {detail.healthLogTail === null ? null : <Field theme={theme} name="Health log" value={detail.healthLogTail} mono />}
               </Card>
-              <Card theme={theme}>
+              {remoteReadOnly ? null : <Card theme={theme}>
                 <Label theme={theme}>One-shot exec</Label>
                 <Body theme={theme} muted>{allowExec ? 'Runs docker exec <container> sh -c <command> without a TTY.' : 'Allow exec is off. Turn it on in Settings → Plugins → Docker, or copy the exec command into a terminal.'}</Body>
                 <Row>
@@ -246,7 +247,7 @@ export function ContainerDetailScreen({ theme, target, id, name, allowExec, exec
                   <Btn theme={theme} label={busy ? 'Running…' : 'Run'} variant="primary" disabled={!allowExec || busy || command.trim() === ''} onPress={() => { void exec() }} />
                 </Row>
                 {execResult === null ? null : <Text selectable style={{ color: theme.colors.foreground, fontFamily: 'monospace', fontSize: 11 }}>{execResult}</Text>}
-              </Card>
+              </Card>}
             </>
           )}
         </ScrollView>

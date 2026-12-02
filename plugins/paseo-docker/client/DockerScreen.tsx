@@ -166,7 +166,7 @@ function ContainerCard({ theme, container, allowMutations, onOpen, onLogs, onSta
   onOpen(): void
   onLogs(): void
   onStats(): void
-  onTerminal(): void
+  onTerminal?(): void
   onAction(action: 'start' | 'stop' | 'restart' | 'remove'): void
   busy: boolean
 }) {
@@ -189,7 +189,7 @@ function ContainerCard({ theme, container, allowMutations, onOpen, onLogs, onSta
         {container.composeProject === null ? null : <FieldRow theme={theme} name="compose" value={`${container.composeProject}/${container.composeService ?? '?'}`} />}
       </View>
       <Row gap={6} style={{ borderTopWidth: 1, borderTopColor: theme.colors.border, paddingHorizontal: 10, paddingVertical: 7, marginTop: 'auto' }}>
-        <IconBtn theme={theme} icon="Terminal" label="Open a terminal" onPress={onTerminal} />
+        {onTerminal === undefined ? null : <IconBtn theme={theme} icon="Terminal" label="Open a terminal" onPress={onTerminal} />}
         <IconBtn theme={theme} icon="FileText" label="Open logs" onPress={onLogs} />
         <IconBtn theme={theme} icon="Activity" label="Resource usage" onPress={onStats} />
         <View style={{ width: 1, height: 22, backgroundColor: theme.colors.border, marginHorizontal: 2 }} />
@@ -427,13 +427,17 @@ export function DockerSurface(props: DockerSurfaceProps) {
 
   const targets: DockerTarget[] = (config.data?.targets ?? []) as DockerTarget[]
   const hasTargets = targets.length > 0
-  const canMutate = allowMutations && config.data?.grants?.allowMutations?.granted === true
-  const canExec = allowExec && config.data?.grants?.allowExec?.granted === true
+  const dind = config.data?.profile === 'dind'
+  const defaultTarget = (dind ? targets.find(entry => entry.kind === 'local') : undefined) ?? targets[0]
+  const currentTarget = targets.find(entry => entry.name === target) ?? defaultTarget
+  const remoteReadOnly = dind && currentTarget?.kind === 'ssh'
+  const canMutate = !remoteReadOnly && allowMutations && config.data?.grants?.allowMutations?.granted === true
+  const canExec = !remoteReadOnly && allowExec && config.data?.grants?.allowExec?.granted === true
+  const accessLabel = remoteReadOnly ? 'read-only' : canMutate ? 'read / write' : allowMutations ? 'grant required' : 'read-only'
   const contentWidth = Math.max(0, containerWidth - CONTENT_INSET * 2)
   const narrow = compact || (containerWidth > 0 && containerWidth < 720)
   const columns = contentWidth >= GRID_MIN ? Math.max(1, Math.floor((contentWidth + GRID_GAP) / (GRID_MIN + GRID_GAP))) : 1
   const cardWidth = columns > 1 ? (contentWidth - GRID_GAP * (columns - 1)) / columns : 0
-  const currentTarget = targets.find(entry => entry.name === target) ?? targets[0]
   const currentLabel = segment === 'overview'
     ? 'All targets'
     : currentTarget === undefined ? (hasTargets ? 'Choose target' : 'No targets') : targetLabel(currentTarget)
@@ -441,13 +445,9 @@ export function DockerSurface(props: DockerSurfaceProps) {
   const showToggles = segment === 'containers' || segment === 'compose' || segment === 'overview'
 
   useEffect(() => {
-    if (targets.length === 0) {
-      if (target !== '') setTarget('')
-      return
-    }
-    if (target !== '' && targets.some(entry => entry.name === target)) return
-    setTarget(targets[0]!.name)
-  }, [targets, target])
+    const next = currentTarget?.name ?? ''
+    if (target !== next) setTarget(next)
+  }, [currentTarget?.name, target])
 
   useEffect(() => {
     onPersist?.({ target, segment })
@@ -543,7 +543,7 @@ export function DockerSurface(props: DockerSurfaceProps) {
       <Icon name="Container" size={17} color={theme.colors.accent} />
       <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: '600', flexShrink: 1, minWidth: 0 }}>Docker containers</Text>
       <View style={{ alignSelf: 'center' }}>
-        <Badge theme={theme} text={canMutate ? 'read / write' : allowMutations ? 'grant required' : 'read-only'} tone="neutral" />
+        <Badge theme={theme} text={accessLabel} tone="neutral" />
       </View>
       <View style={{ flex: 1 }} />
       <HeaderIcon theme={theme} icon="RefreshCw" label="Refresh Docker" onPress={bump} />
@@ -566,7 +566,7 @@ export function DockerSurface(props: DockerSurfaceProps) {
       <View style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface0 }}>
         {floatingHeader}
         <View style={{ flex: 1, minHeight: 0, padding: CONTENT_INSET }}>
-          <ContainerDetailScreen theme={theme} target={target} id={selected.id} name={selected.name} allowExec={canExec} execTimeoutSec={execTimeoutSec} pollIntervalSec={pollIntervalSec} logTailDefault={logTailDefault} agentId={agentId} initialTab={detailTab} onBack={() => { setSelected(null); setDetailTab('overview') }} />
+          <ContainerDetailScreen theme={theme} target={target} id={selected.id} name={selected.name} allowExec={canExec} remoteReadOnly={remoteReadOnly} execTimeoutSec={execTimeoutSec} pollIntervalSec={pollIntervalSec} logTailDefault={logTailDefault} agentId={agentId} initialTab={detailTab} onBack={() => { setSelected(null); setDetailTab('overview') }} />
         </View>
       </View>
     )
@@ -651,7 +651,7 @@ export function DockerSurface(props: DockerSurfaceProps) {
 
   const toolbarEnd = floating ? null : (
     <>
-      <Badge theme={theme} text={canMutate ? 'read / write' : allowMutations ? 'grant required' : 'read-only'} tone="neutral" />
+      <Badge theme={theme} text={accessLabel} tone="neutral" />
       <IconBtn theme={theme} icon="RefreshCw" label="Refresh Docker" onPress={bump} />
     </>
   )
@@ -675,7 +675,7 @@ export function DockerSurface(props: DockerSurfaceProps) {
             </Row>
             {floating ? null : (
               <Row gap={8}>
-                <Badge theme={theme} text={canMutate ? 'read / write' : allowMutations ? 'grant required' : 'read-only'} tone="neutral" />
+                <Badge theme={theme} text={accessLabel} tone="neutral" />
               </Row>
             )}
             <ViewTabs theme={theme} value={segment} options={VIEW_OPTIONS} onChange={value => setSegmentTab(value)} width={contentWidth > 0 ? contentWidth : undefined} />
@@ -805,7 +805,7 @@ export function DockerSurface(props: DockerSurfaceProps) {
                         <Checkbox theme={theme} checked={picked.includes(container.id)} label="" onPress={() => setPicked(previous => previous.includes(container.id) ? previous.filter(id => id !== container.id) : previous.length >= 3 ? previous : [...previous, container.id])} />
                       </Row>
                     ) : null}
-                    <ContainerCard theme={theme} container={container} allowMutations={canMutate} busy={busy} onOpen={() => { setSelected(container); setDetailTab('overview') }} onLogs={() => { setSelected(container); setDetailTab('logs') }} onStats={() => { setSelected(container); setDetailTab('stats') }} onTerminal={() => { void terminal(container) }} onAction={action => setConfirm({ action, container, target })} />
+                    <ContainerCard theme={theme} container={container} allowMutations={canMutate} busy={busy} onOpen={() => { setSelected(container); setDetailTab('overview') }} onLogs={() => { setSelected(container); setDetailTab('logs') }} onStats={() => { setSelected(container); setDetailTab('stats') }} onTerminal={remoteReadOnly ? undefined : () => { void terminal(container) }} onAction={action => setConfirm({ action, container, target })} />
                   </View>
                 ))}
               </View>

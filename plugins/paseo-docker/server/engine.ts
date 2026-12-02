@@ -115,7 +115,7 @@ export class DockerEngine {
    */
   saveTarget(input: DockerTarget & { clearPassword?: boolean; clearPassphrase?: boolean }): DockerTarget {
     assertTargetAllowed(input)
-    const existing = findTarget(input.name)
+    const existing = findTarget(input.name.trim())
     if (existing !== undefined) assertTargetAllowed(existing)
     return saveTargetRecord(input)
   }
@@ -128,9 +128,7 @@ export class DockerEngine {
   }
 
   /**
-   * Ensure a local target exists. Names are reserved from the UNFILTERED store:
-   * a hidden SSH target named `local` must not be overwritten by a new local
-   * record, and must not make `connectLocal` reuse that name.
+   * Ensure a local target exists, reserving names from all saved targets.
    */
   ensureLocalTarget(): { name: string; created: boolean } {
     const all = listTargets()
@@ -147,10 +145,15 @@ export class DockerEngine {
   }
 
   pickTarget(name?: string): DockerTarget {
-    const targets = this.targets()
+    let targets = this.targets()
     const wanted = name?.trim() ?? ''
     if (wanted === '' || wanted === '*') {
       if (wanted === '*') throw new Error('`*` is only supported by docker_ps and docker_attention')
+      // Preserve the implicit local default when SSH diagnostics are added.
+      if (dindProfile()) {
+        const local = targets.filter(target => target.kind === 'local')
+        if (local.length > 0) targets = local
+      }
       if (targets.length === 1) {
         const only = targets[0]!
         assertTargetAllowed(only)
@@ -221,13 +224,15 @@ export class DockerEngine {
       ? { name: target.name, kind: 'ssh' as const, spec: this.sshSpec(target, books) }
       : { name: target.name, kind: 'local' as const }
     const pinnedLocal = target.kind === 'local' && dindProfile()
+    const readOnlySsh = target.kind === 'ssh' && dindProfile()
     const localPin = pinnedLocal ? dindLocalEndpoint() : undefined
-    const bin = pinnedLocal ? DIND_DOCKER_BIN : assertBin(this.current.dockerBin)
+    const bin = pinnedLocal ? DIND_DOCKER_BIN : readOnlySsh ? 'docker' : assertBin(this.current.dockerBin)
     const runner = createRunner({
       target: resolved,
       remote: this.remote,
       logger: this.logger,
       signal,
+      readOnlySsh,
       ...(localPin === undefined ? {} : { localPin }),
     })
     const api = new DockerApi(runner, bin, {

@@ -80,7 +80,7 @@ The in-place grant is written to
 `$PASEO_HOME/plugin-paseo-docker/grants.json` (mode 0600) and can be revoked in
 the card. A launch-environment grant has no revocation button; remove the
 variable and restart the daemon. In the DinD profile the grant is written to
-`grants-dind.json` instead, and the server only exposes the local engine; see
+`grants-dind.json` instead and applies only to local targets; see
 the repository root `docker-compose.dind.yml` and `DIND.md`.
 
 Destructive panel actions ask for a second confirmation. `docker rm` and
@@ -160,13 +160,12 @@ requires a client certificate) and gives the app only a client-cert volume.
 Both profiles bind the Paseo ports to loopback by default. The app keeps the
 base stack's non-root user, drops all capabilities and sets
 `no-new-privileges`. Its entrypoint provisions the plugin's real contract files
-with `umask 077` on first start (`grants-dind.json` and the plugin settings),
-and `PASEO_DOCKER_DIND=1` makes the server list and resolve only the local
-engine, refuse SSH targets (including replacing or deleting a hidden one), and
-create a missing local target automatically. Local Docker calls are pinned to
-`/usr/bin/docker` with an explicit deployment endpoint; the `dockerBin` setting
-and user Docker contexts cannot redirect them. The grant is profile-specific, so it does not follow the
-same Paseo home into the default profile.
+with `umask 077` on first start (`grants-dind.json` and the plugin settings).
+DinD creates a missing local target automatically and pins local Docker calls
+to `/usr/bin/docker` and the deployment endpoint. SSH targets use the remote
+host's `docker` for read-only diagnostics, including logs and stats. Docker
+changes and exec grants apply to local targets. The default profile uses its
+own grant file.
 
 For a privilege-free engine, install Sysbox CE and use the independent
 overlay:

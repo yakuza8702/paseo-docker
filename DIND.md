@@ -95,24 +95,21 @@ follow the same Paseo home into the default profile and authorize SSH targets.
 
 ## Server-side scope
 
-`PASEO_DOCKER_DIND=1` also turns on the local-only scope in
-`plugins/paseo-docker/server/scope.ts`:
+Use **Settings → Plugins → Docker → Targets → Add target → SSH host** to
+configure a remote engine. Existing SSH targets are visible when using the
+same home volume. The Docker plugin allows connection tests, container and
+resource lists, inspect, logs, stats, and events over SSH. Remote commands
+use `docker` on the SSH host.
 
-- `DockerEngine.targets()` returns only `kind: "local"` targets;
-- `pickTarget()` cannot resolve a persisted SSH target;
-- saving an SSH target is refused, and a local record cannot replace a hidden
-  SSH record with the same name;
-- deleting a hidden SSH target is refused;
-- target names are allocated from the UNFILTERED store, so a hidden SSH target
-  named `local` cannot be overwritten by `connectLocal`;
-- a missing local target is created automatically at plugin startup, so a
-  zero-target DinD home works without a manual connect;
-- the settings screen hides the SSH option and shows a DinD banner;
-- the agent guidance says only the local engine is exposed.
+The server enforces SSH read-only access for the panel, agent tools, and
+streaming commands. The DinD grants cover changes and exec on the dedicated
+local engine. Use the Paseo SSH plugin for an interactive shell on the
+remote host.
 
-This is the server-side close of the remote/alternate path: a client cannot
-bypass it by calling RPCs directly, and a pre-existing SSH target in
-`targets.json` is ignored for the life of the profile.
+Startup creates a local target if none exists and reserves all saved target
+names. If exactly one local target exists, a tool call without a target
+selects it. Set `PASEO_DOCKER_LOCAL_ONLY=1` in the daemon environment if
+you want to hide and refuse all SSH targets.
 
 The plugin also pins every local Docker invocation to `/usr/bin/docker`, an
 explicit `--host` from `PASEO_DOCKER_DIND_HOST`, an empty `--config` directory,
@@ -177,7 +174,7 @@ cd plugins/paseo-docker && npm test
 # compose syntax (Docker CLI with the compose plugin)
 docker compose -f docker-compose.yml -f docker-compose.dind.yml config
 
-# after start: the app must see only the local engine
+# after start: verify the default CLI reaches the dedicated local engine
 docker exec paseo docker info
 docker exec paseo printenv DOCKER_HOST
 ```
