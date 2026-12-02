@@ -42,6 +42,34 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
+      - name: Reclaim disposable runner disk
+        run: |
+          set -euo pipefail
+          echo '--- disk before cleanup ---'
+          df -h /
+          docker system df || true
+
+          # Explicit hosted-runner tool directories only; never touch the
+          # actions runner, /usr/bin, /usr/local/bin or Docker itself.
+          for path in \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL; do
+            if [ -e "$path" ]; then
+              echo "removing $path"
+              sudo rm -rf -- "$path"
+            fi
+          done
+
+          # The disposable runner's preloaded images are not used by this
+          # build; the base image is pulled next.
+          docker image prune -af || true
+
+          echo '--- disk after cleanup ---'
+          df -h /
+          docker system df || true
+
       - name: Resolve the upstream Paseo digest and version
         id: upstream
         run: |
@@ -75,8 +103,12 @@ jobs:
           set -euo pipefail
           echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Buildx
+      - name: Set up Buildx (runner Docker driver)
         uses: docker/setup-buildx-action@v3
+        with:
+          # Use the runner daemon's docker driver, not a docker-container
+          # builder. Build cache and the loaded image then share one store.
+          driver: docker
 
       - name: Docker metadata
         id: meta
