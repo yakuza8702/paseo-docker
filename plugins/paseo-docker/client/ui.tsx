@@ -189,7 +189,7 @@ export function Input({ theme, value, onChangeText, placeholder, secure = false,
       autoCorrect={false}
       style={{
         flex,
-        minWidth: 100,
+        minWidth: flex > 0 ? 100 : 0,
         color: theme.colors.foreground,
         backgroundColor: theme.colors.surface2,
         borderWidth: 1,
@@ -263,11 +263,11 @@ export function Checkbox({ theme, checked, label, onPress, disabled = false }: {
   disabled?: boolean
 }) {
   return (
-    <Pressable accessibilityRole="checkbox" accessibilityState={{ checked, disabled }} disabled={disabled} onPress={onPress} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, opacity: disabled ? 0.4 : 1 }}>
-      <View style={{ width: 15, height: 15, borderRadius: 3, borderWidth: 1, borderColor: checked ? theme.colors.accent : theme.colors.foregroundMuted, backgroundColor: checked ? theme.colors.accent : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
+    <Pressable accessibilityRole="checkbox" accessibilityState={{ checked, disabled }} disabled={disabled} onPress={onPress} style={{ maxWidth: '100%', minWidth: 0, flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 6, opacity: disabled ? 0.4 : 1 }}>
+      <View style={{ width: 15, height: 15, flexShrink: 0, borderRadius: 3, borderWidth: 1, borderColor: checked ? theme.colors.accent : theme.colors.foregroundMuted, backgroundColor: checked ? theme.colors.accent : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
         {checked ? <Icon name="Check" size={11} color={theme.colors.accentForeground} /> : null}
       </View>
-      <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>{label}</Text>
+      <Text style={{ flexShrink: 1, color: theme.colors.foreground, fontSize: 12 }}>{label}</Text>
     </Pressable>
   )
 }

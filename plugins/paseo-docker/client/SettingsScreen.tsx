@@ -3,7 +3,7 @@
 import { useRpc, useSettings } from '@getpaseo/plugin/client'
 import { copyText } from '@getpaseo/plugin/client/ui'
 import { useEffect, useState, type ReactNode } from 'react'
-import { Text, View } from 'react-native'
+import { Text, View, type DimensionValue } from 'react-native'
 
 import {
   configRpc,
@@ -96,12 +96,12 @@ function Section({ theme, title, info, children }: { theme: Theme; title: string
 }
 
 function Grid({ children }: { children: ReactNode }) {
-  return <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>{children}</View>
+  return <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', gap: 10 }}>{children}</View>
 }
 
-function Cell({ label, hint, children, width = '31%', grow = true }: { label: string; hint?: string; children: ReactNode; width?: string | number; grow?: boolean }) {
+function Cell({ label, hint, children, compact, width = '31%' }: { label: string; hint?: string; children: ReactNode; compact: boolean; width?: DimensionValue }) {
   return (
-    <View style={{ minWidth: grow ? 160 : undefined, flexBasis: width as any, flexGrow: grow ? 1 : 0, flexShrink: 0, gap: 4 }}>
+    <View style={{ width: compact ? '100%' : width, minWidth: compact ? 0 : 160, flexGrow: compact ? 0 : 1, gap: 4 }}>
       <Text style={{ color: 'rgba(255,255,255,0.72)', fontSize: 12 }}>{label}</Text>
       {children}
       {hint === undefined ? null : <Text style={{ color: 'rgba(255,255,255,0.48)', fontSize: 11 }}>{hint}</Text>}
@@ -111,11 +111,11 @@ function Cell({ label, hint, children, width = '31%', grow = true }: { label: st
 
 function Field({ theme, value, onChangeText, placeholder, secure = false, editable = true }: { theme: Theme; value: string; onChangeText(text: string): void; placeholder?: string; secure?: boolean; editable?: boolean }) {
   return editable
-    ? <Input theme={theme} value={value} onChangeText={onChangeText} placeholder={placeholder} secure={secure} />
+    ? <Input theme={theme} value={value} onChangeText={onChangeText} placeholder={placeholder} secure={secure} flex={0} />
     : <View style={{ backgroundColor: theme.colors.surface2, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8 }}><Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{value}</Text></View>
 }
 
-export function DockerSettingsScreen({ theme }: { theme: Theme }) {
+export function DockerSettingsScreen({ theme, compact }: { theme: Theme; compact: boolean }) {
   const settings = useSettings(dockerSettings)
   const loadConfig = useRpc(configRpc)
   const saveTarget = useRpc(targetsSaveRpc)
@@ -294,7 +294,7 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
   const grantPrompt = pendingGrant === null ? null : (
     <Section theme={theme} title={`Confirm ${capabilityLabel(pendingGrant.capability)} for ${pendingGrant.target ?? 'local targets'}`}>
       <Text style={{ color: theme.colors.foreground }}>Run this command on the Paseo daemon host to confirm the grant.</Text>
-      <Text selectable style={{ color: theme.colors.foreground, fontFamily: 'monospace', fontSize: 11 }}>{pendingGrant.command}</Text>
+        <Text selectable textBreakStrategy="simple" style={{ color: theme.colors.foreground, fontFamily: 'monospace', fontSize: 11 }}>{pendingGrant.command}</Text>
       <RowChecks theme={theme}>
         <Btn theme={theme} label="Copy command" icon="Copy" compact onPress={() => { copyText(pendingGrant.command).then(() => setNotice('Command copied.')).catch(cause => setError(errorMessage(cause))) }} />
         <Btn theme={theme} label="Close" compact onPress={() => setPendingGrant(null)} />
@@ -313,12 +313,12 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
           <Checkbox theme={theme} checked={limits.announceToAgent} label="Announce capabilities to the agent" onPress={() => setLimits({ ...limits, announceToAgent: !limits.announceToAgent })} />
         </RowChecks>
         <Grid>
-          <Cell label="docker CLI" hint={config?.profile === 'dind' ? 'Local uses the deployment CLI. SSH uses docker on the remote host.' : 'docker by default; for podman put podman'}><Field theme={theme} editable={config?.profile !== 'dind'} value={config?.profile === 'dind' ? 'docker' : limits.dockerBin} onChangeText={value => setLimits({ ...limits, dockerBin: value })} /></Cell>
-          <Cell label="Stats refresh interval (seconds)"><Field theme={theme} value={limits.pollIntervalSec} onChangeText={value => setLimits({ ...limits, pollIntervalSec: value })} /></Cell>
-          <Cell label="Default log rows" hint="Initial value of LINES; adjustable in the log panel"><Field theme={theme} value={limits.logTailDefault} onChangeText={value => setLimits({ ...limits, logTailDefault: value })} /></Cell>
-          <Cell label="Output limit (KB)" hint="Byte cap for a single command; live streams are not capped"><Field theme={theme} value={limits.maxOutputKb} onChangeText={value => setLimits({ ...limits, maxOutputKb: value })} /></Cell>
-          <Cell label="exec timeout (seconds)"><Field theme={theme} value={limits.execTimeoutSec} onChangeText={value => setLimits({ ...limits, execTimeoutSec: value })} /></Cell>
-          <Cell label="On session switch" hint="Paseo persists this panel per workspace tab"><View style={{ backgroundColor: theme.colors.surface2, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8 }}><Text style={{ color: theme.colors.foreground, fontSize: 12 }}>Persist with workspace tab</Text></View></Cell>
+          <Cell compact={compact} label="docker CLI" hint={config?.profile === 'dind' ? 'Local uses the deployment CLI. SSH uses docker on the remote host.' : 'docker by default; for podman put podman'}><Field theme={theme} editable={config?.profile !== 'dind'} value={config?.profile === 'dind' ? 'docker' : limits.dockerBin} onChangeText={value => setLimits({ ...limits, dockerBin: value })} /></Cell>
+          <Cell compact={compact} label="Stats refresh interval (seconds)"><Field theme={theme} value={limits.pollIntervalSec} onChangeText={value => setLimits({ ...limits, pollIntervalSec: value })} /></Cell>
+          <Cell compact={compact} label="Default log rows" hint="Initial value of LINES; adjustable in the log panel"><Field theme={theme} value={limits.logTailDefault} onChangeText={value => setLimits({ ...limits, logTailDefault: value })} /></Cell>
+          <Cell compact={compact} label="Output limit (KB)" hint="Byte cap for a single command; live streams are not capped"><Field theme={theme} value={limits.maxOutputKb} onChangeText={value => setLimits({ ...limits, maxOutputKb: value })} /></Cell>
+          <Cell compact={compact} label="exec timeout (seconds)"><Field theme={theme} value={limits.execTimeoutSec} onChangeText={value => setLimits({ ...limits, execTimeoutSec: value })} /></Cell>
+          <Cell compact={compact} label="On session switch" hint="Paseo persists this panel per workspace tab"><View style={{ backgroundColor: theme.colors.surface2, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8 }}><Text style={{ color: theme.colors.foreground, fontSize: 12 }}>Persist with workspace tab</Text></View></Cell>
         </Grid>
         <Checkbox theme={theme} checked={limits.allowProxyCommand} label="Allow ProxyCommand for SSH connection-book entries" onPress={() => setLimits({ ...limits, allowProxyCommand: !limits.allowProxyCommand })} />
       </Section>
@@ -339,12 +339,15 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
               : 'Allow one-shot exec (panel command box and docker_exec; interactive container access is not gated by it)'
             return (
               <View key={capability} style={{ gap: 4 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <Checkbox theme={theme} checked={values[capability]} label={label} onPress={() => toggleCapability(capability, !values[capability])} />
-                  <View style={{ flex: 1 }} />
-                  <Badge theme={theme} text={grant?.granted === true ? `granted · ${grant.source ?? ''}` : 'not granted'} tone={grant?.granted === true ? 'good' : 'warn'} />
-                  {grant?.source === 'file' ? <Btn theme={theme} label="Revoke host grant" variant="danger" compact onPress={() => revoke(capability)} /> : null}
-                  {grant?.granted !== true ? <Btn theme={theme} label="Grant" compact onPress={() => requestCapability(capability)} /> : null}
+                <View style={{ flexDirection: compact ? 'column' : 'row', alignItems: compact ? 'stretch' : 'center', gap: 8 }}>
+                  <View style={compact ? undefined : { flex: 1, minWidth: 0 }}>
+                    <Checkbox theme={theme} checked={values[capability]} label={label} onPress={() => toggleCapability(capability, !values[capability])} />
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                    <Badge theme={theme} text={grant?.granted === true ? `granted · ${grant.source ?? ''}` : 'not granted'} tone={grant?.granted === true ? 'good' : 'warn'} />
+                    {grant?.source === 'file' ? <Btn theme={theme} label="Revoke host grant" variant="danger" compact onPress={() => revoke(capability)} /> : null}
+                    {grant?.granted !== true ? <Btn theme={theme} label="Grant" compact onPress={() => requestCapability(capability)} /> : null}
+                  </View>
                 </View>
                 <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
                   {grant?.granted === true
@@ -364,40 +367,40 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
           {drafts.map((draft, index) => (
             <View key={`${draft.originalName}:${String(index)}`} style={{ borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 7, gap: 6, position: 'relative', opacity: draft.deleted ? 0.45 : 1 }}>
               {draft.deleted ? <Text style={{ color: theme.colors.statusDanger, fontSize: 11 }}>Will be deleted on Save</Text> : null}
-              <View style={{ position: 'absolute', right: 9, top: 9, zIndex: 2 }}>
+              <View style={compact ? { alignSelf: 'flex-end' } : { position: 'absolute', right: 9, top: 9, zIndex: 2 }}>
                 <Btn theme={theme} label={draft.deleted ? 'Restore' : 'Delete'} variant={draft.deleted ? 'secondary' : 'danger'} compact onPress={() => stageDelete(index)} />
               </View>
-              <View style={{ paddingRight: 86 }}>
+              <View style={compact ? undefined : { paddingRight: 86 }}>
               <Grid>
-                <Cell label="Name" width="18%"><Field theme={theme} editable={draft.isNew} value={draft.name} onChangeText={value => updateDraft(index, { name: value })} /></Cell>
-                <Cell label="Kind" width="13%">
-                  <View style={{ flexDirection: 'row', gap: 5 }}>
+                <Cell compact={compact} label="Name" width="18%"><Field theme={theme} editable={draft.isNew} value={draft.name} onChangeText={value => updateDraft(index, { name: value })} /></Cell>
+                <Cell compact={compact} label="Kind" width="13%">
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
                     {(['local', 'ssh'] as const)
                       .filter(kind => config?.localOnly !== true || kind === 'local')
                       .map(kind => <Btn key={kind} theme={theme} label={kind === 'local' ? 'Local' : 'SSH host'} compact variant={draft.kind === kind ? 'primary' : 'secondary'} onPress={() => updateDraft(index, { kind })} />)}
                   </View>
                 </Cell>
-                {draft.kind === 'local' ? <Cell label="Host" width="40%"><Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>docker on the machine running the host</Text></Cell> : (
+                {draft.kind === 'local' ? <Cell compact={compact} label="Host" width="40%"><Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>docker on the machine running the host</Text></Cell> : (
                   <>
-                    <Cell label="Connection book" width="22%"><Field theme={theme} value={draft.book} onChangeText={value => updateDraft(index, { book: value })} placeholder="(optional) paseo-ssh alias" /></Cell>
-                    <Cell label="Host" width="16%"><Field theme={theme} value={draft.host} onChangeText={value => updateDraft(index, { host: value })} placeholder="Hostname or IP address" /></Cell>
-                    <Cell label="Port" width="8%"><Field theme={theme} value={draft.port} onChangeText={value => updateDraft(index, { port: value })} /></Cell>
+                    <Cell compact={compact} label="Connection book" width="22%"><Field theme={theme} value={draft.book} onChangeText={value => updateDraft(index, { book: value })} placeholder="(optional) paseo-ssh alias" /></Cell>
+                    <Cell compact={compact} label="Host" width="16%"><Field theme={theme} value={draft.host} onChangeText={value => updateDraft(index, { host: value })} placeholder="Hostname or IP address" /></Cell>
+                    <Cell compact={compact} label="Port" width="8%"><Field theme={theme} value={draft.port} onChangeText={value => updateDraft(index, { port: value })} /></Cell>
                   </>
                 )}
               </Grid>
               </View>
               {draft.kind === 'ssh' ? (
                 <Grid>
-                  <Cell label="Username" width="20%"><Field theme={theme} value={draft.username} onChangeText={value => updateDraft(index, { username: value })} /></Cell>
-                  <Cell label="Auth" width="20%">
-                    <View style={{ flexDirection: 'row', gap: 5 }}>
+                  <Cell compact={compact} label="Username" width="20%"><Field theme={theme} value={draft.username} onChangeText={value => updateDraft(index, { username: value })} /></Cell>
+                  <Cell compact={compact} label="Auth" width="20%">
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
                       {(['agent', 'key', 'password'] as const).map(auth => <Btn key={auth} theme={theme} label={auth === 'agent' ? 'Agent' : auth === 'key' ? 'Key' : 'Password'} compact variant={draft.auth === auth ? 'primary' : 'secondary'} onPress={() => updateDraft(index, { auth })} />)}
                     </View>
                   </Cell>
-                  {draft.auth === 'key' ? <Cell label="Key path" width="22%"><Field theme={theme} value={draft.keyPath} onChangeText={value => updateDraft(index, { keyPath: value })} /></Cell> : null}
-                  {draft.auth === 'key' ? <Cell label={draft.passphraseSet ? 'Key passphrase (leave empty to keep)' : 'Key passphrase'} width="22%"><Field theme={theme} value={draft.passphrase} onChangeText={value => updateDraft(index, { passphrase: value })} placeholder="env:NAME or literal" secure /></Cell> : null}
-                  {draft.auth === 'password' ? <Cell label={draft.passwordSet ? 'Password (leave empty to keep)' : 'Password'} width="27%"><Field theme={theme} value={draft.password} onChangeText={value => updateDraft(index, { password: value })} placeholder="env:NAME or literal" secure /></Cell> : null}
-                  <Cell label="Agent forwarding" width="16%"><Checkbox theme={theme} checked={draft.agentForward} label="Forward agent" onPress={() => updateDraft(index, { agentForward: !draft.agentForward })} /></Cell>
+                  {draft.auth === 'key' ? <Cell compact={compact} label="Key path" width="22%"><Field theme={theme} value={draft.keyPath} onChangeText={value => updateDraft(index, { keyPath: value })} /></Cell> : null}
+                  {draft.auth === 'key' ? <Cell compact={compact} label={draft.passphraseSet ? 'Key passphrase (leave empty to keep)' : 'Key passphrase'} width="22%"><Field theme={theme} value={draft.passphrase} onChangeText={value => updateDraft(index, { passphrase: value })} placeholder="env:NAME or literal" secure /></Cell> : null}
+                  {draft.auth === 'password' ? <Cell compact={compact} label={draft.passwordSet ? 'Password (leave empty to keep)' : 'Password'} width="27%"><Field theme={theme} value={draft.password} onChangeText={value => updateDraft(index, { password: value })} placeholder="env:NAME or literal" secure /></Cell> : null}
+                  <Cell compact={compact} label="Agent forwarding" width="16%"><Checkbox theme={theme} checked={draft.agentForward} label="Forward agent" onPress={() => updateDraft(index, { agentForward: !draft.agentForward })} /></Cell>
                 </Grid>
               ) : null}
               {draft.kind === 'ssh' && !draft.isNew && !draft.deleted && !draft.dirty ? (
@@ -424,9 +427,9 @@ export function DockerSettingsScreen({ theme }: { theme: Theme }) {
 
       <Section theme={theme} title="SSH host key records (TOFU)">
         {(config?.hostKeys ?? []).length === 0 ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>No records.</Text> : (config?.hostKeys ?? []).map(record => (
-          <View key={`${record.host}:${String(record.port)}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1, borderRadius: 8, paddingHorizontal: 9, paddingVertical: 7 }}>
-            <Text style={{ color: theme.colors.foreground, fontSize: 12, width: 130 }}>{record.host}:{String(record.port)}</Text>
-            <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontFamily: 'monospace', flex: 1 }}>{record.fingerprints.join(' / ')}</Text>
+          <View key={`${record.host}:${String(record.port)}`} style={{ flexDirection: compact ? 'column' : 'row', alignItems: compact ? 'stretch' : 'center', gap: 10, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1, borderRadius: 8, paddingHorizontal: 9, paddingVertical: 7 }}>
+            <Text style={{ color: theme.colors.foreground, fontSize: 12, width: compact ? undefined : 130 }}>{record.host}:{String(record.port)}</Text>
+            <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontFamily: 'monospace', flex: compact ? 0 : 1 }}>{record.fingerprints.join(' / ')}</Text>
             <Btn theme={theme} label="Delete" variant="danger" compact onPress={() => { removeHostKey({ host: record.host, port: record.port }).then(() => { setNotice('Host key record deleted.'); refresh() }).catch(cause => setError(errorMessage(cause))) }} />
           </View>
         ))}

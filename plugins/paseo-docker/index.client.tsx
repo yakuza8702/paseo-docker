@@ -159,7 +159,7 @@ function DockerAgentPanel(props: PluginAgentPanelProps) {
 }
 
 function DockerSettings(props: PluginSurfaceProps) {
-  return <DockerSettingsScreen theme={props.theme} />
+  return <DockerSettingsScreen theme={props.theme} compact={props.layout.compact} />
 }
 
 export default function contribute(client: PluginClientContext) {
