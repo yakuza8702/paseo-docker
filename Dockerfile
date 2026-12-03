@@ -145,9 +145,9 @@ RUN set -eu; \
 # Each package is installed on its own with one retry, so a flaky registry hit
 # on an optional CLI cannot fail the whole build; the verification step at the
 # end is the only hard gate.
-RUN set -eu; \
+RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=locked set -eu; \
     export HOME=/root; \
-    export NPM_CONFIG_CACHE=/root/.npm; \
+    export NPM_CONFIG_CACHE=/var/cache/paseo-npm; \
     install_npm_cli() { \
       _name="$1"; _pkg="$2"; _try=1; \
       while [ "${_try}" -le 2 ]; do \
@@ -173,16 +173,19 @@ RUN set -eu; \
     install_npm_cli kilo           @kilocode/cli; \
     install_npm_cli mcode          @minimax-ai/code; \
     install_npm_cli qwen           @qwen-code/qwen-code; \
-    install_npm_cli freebuff       freebuff
+    install_npm_cli freebuff       freebuff; \
+    # This image uses glibc. Keep both glibc CPU variants for the launcher.
+    opencode_deps="$(npm root -g)/@opencode/cli/node_modules/@opencode"; \
+    rm -rf "${opencode_deps}/cli-linux-x64-musl" "${opencode_deps}/cli-linux-x64-baseline-musl"
 
 # ---------------------------------------------------------------------------
 # Pi and Oh My Pi
 # ---------------------------------------------------------------------------
 # Pi runs on the base image's Node 22. Oh My Pi ships a standalone `omp`
 # binary, which its installer verifies against the upstream checksum.
-RUN set -eu; \
+RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=locked set -eu; \
     export HOME=/root; \
-    export NPM_CONFIG_CACHE=/root/.npm; \
+    export NPM_CONFIG_CACHE=/var/cache/paseo-npm; \
     npm install -g --ignore-scripts @earendil-works/pi-coding-agent; \
     curl -fsSL --retry 3 https://omp.sh/install -o /tmp/omp-install.sh; \
     PI_INSTALL_DIR=/usr/local/bin sh /tmp/omp-install.sh --binary; \
@@ -194,7 +197,8 @@ RUN set -eu; \
 # HOME is redirected to /opt/agent-home on purpose: these installers drop
 # binaries into $HOME/.local/bin, and /home/paseo is a volume at runtime, so the
 # binaries would disappear behind the mount.
-RUN set -eu; \
+RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=locked set -eu; \
+    export NPM_CONFIG_CACHE=/var/cache/paseo-npm; \
     export HOME=/opt/agent-home; \
     mkdir -p "${HOME}"; \
     curl_install() { \
@@ -224,7 +228,10 @@ RUN set -eu; \
     if [ -x /opt/agent-home/.local/bin/qodercli ] && [ ! -e /opt/agent-home/.local/bin/qoder ]; then \
       ln -sf /opt/agent-home/.local/bin/qodercli /opt/agent-home/.local/bin/qoder; \
     fi; \
-    chmod -R a+rX /opt/agent-home
+    chmod -R a+rX /opt/agent-home; \
+    # Installers also write to the inherited XDG paths under /home/paseo.
+    # Set ownership here so the Devin payload is stored in just one layer.
+    find /home/paseo -xdev \( ! -uid 1000 -o ! -gid 1000 \) -exec chown -h 1000:1000 {} +
 
 # ---------------------------------------------------------------------------
 # DSH (DeepSeek Harness) + runtime-install helper
@@ -242,9 +249,9 @@ ARG DSH_VERSION=0.2.2-rc.5
 # prefix to /usr/local (verified: `npm root -g` printed /usr/local). Both the
 # interpreter and the prefix are therefore pinned explicitly.
 ENV DSH_NPM_NODE=/opt/node24/bin/node
-RUN set -eu; \
+RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=locked set -eu; \
     export HOME=/root; \
-    export NPM_CONFIG_CACHE=/root/.npm; \
+    export NPM_CONFIG_CACHE=/var/cache/paseo-npm; \
     NPM_CLI=/opt/node24/lib/node_modules/npm/bin/npm-cli.js; \
     test -f "${NPM_CLI}"; \
     echo "node24: $(${DSH_NPM_NODE} --version)"; \
@@ -315,8 +322,8 @@ ENV PATH="/home/paseo/.npm-global/bin:/opt/agent-home/.local/bin:/home/paseo/.lo
 # Pre-create the state tree. A bind mount hides it, but an anonymous volume is
 # initialised from these directories, and their ownership is what keeps the
 # base entrypoint's `mkdir -p` from aborting on a fresh volume.
-RUN set -eu; \
-    mkdir -p \
+USER 1000:1000
+RUN mkdir -p \
       /home/paseo/.paseo \
       /home/paseo/.paseo/plugins \
       /home/paseo/.claude \
@@ -328,8 +335,8 @@ RUN set -eu; \
       /home/paseo/.cache \
       /home/paseo/.npm/_cacache \
       /home/paseo/.npm-global/bin \
-      /home/paseo/workspace; \
-    chown -R 1000:1000 /home/paseo
+      /home/paseo/workspace
+USER root
 
 # Login shells rebuild PATH from /etc/profile, which drops the directories above
 # /usr/local. Without this, `bash -lc 'cursor-agent ...'` (what agents use to run
@@ -371,7 +378,8 @@ COPY plugins/paseo-omniroute-search /opt/paseo-plugins/paseo-omniroute-search
 COPY plugins/paseo-docker/scripts/provision-dind-profile.sh /usr/local/bin/paseo-dind-provision
 RUN chmod 755 /usr/local/bin/paseo-dind-provision
 
-RUN set -eu; \
+RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=locked set -eu; \
+    export NPM_CONFIG_CACHE=/var/cache/paseo-npm; \
     cd /opt/paseo-plugins/paseo-ssh; \
     npm ci --omit=dev --omit=optional --no-audit --no-fund; \
     node scripts/patch-ssh2.cjs; \
@@ -422,9 +430,10 @@ CMD []
 WORKDIR /home/paseo/workspace
 EXPOSE 6767
 
-# Smoke-test both CLIs as the same non-root user the container runs as.
+# Smoke-test the trimmed OpenCode installation, Pi and Oh My Pi as the same non-root user the container runs as.
 USER 1000:1000
 RUN set -eu; \
     export HOME=/home/paseo; \
+    opencode --version; \
     pi --version; \
     omp --version
