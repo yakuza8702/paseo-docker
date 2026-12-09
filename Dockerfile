@@ -183,10 +183,32 @@ RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=lo
 # ---------------------------------------------------------------------------
 # Pi runs on the base image's Node 22. Oh My Pi ships a standalone `omp`
 # binary, which its installer verifies against the upstream checksum.
+#
+# Node 22 bundles npm 10, which is too old for pi extensions and for the
+# `--min-release-age` flag `pi update` passes to npm. Upgrade the global npm in
+# place; npm 11 runs on Node 22.9+, which this image has.
+ARG NPM_VERSION=11
 RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=locked set -eu; \
     export HOME=/root; \
     export NPM_CONFIG_CACHE=/var/cache/paseo-npm; \
     npm install -g --ignore-scripts @earendil-works/pi-coding-agent; \
+    npm install -g "npm@${NPM_VERSION}"; \
+    # /usr/local is root-owned and uid 1000 cannot write to it, so `pi update`
+    # refuses to replace the baked copy. Swap the symlink for a wrapper that
+    # prefers the runtime-updated Pi under /home/paseo/.npm-global (the prefix
+    # paseo-cli-update uses, first on PATH) and falls back to the image copy
+    # until an update has been installed. The harness invokes the absolute path,
+    # so without this the new version would only appear after a daemon restart.
+    rm -f /usr/local/bin/pi; \
+    printf '%s\n' \
+      '#!/bin/sh' \
+      '# Paseo: prefer the runtime-updated Pi over the read-only image copy.' \
+      'if [ -x /home/paseo/.npm-global/bin/pi ]; then' \
+      '  exec /home/paseo/.npm-global/bin/pi "$@"' \
+      'fi' \
+      'exec /usr/local/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js "$@"' \
+      > /usr/local/bin/pi; \
+    chmod 755 /usr/local/bin/pi; \
     curl -fsSL --retry 3 https://omp.sh/install -o /tmp/omp-install.sh; \
     PI_INSTALL_DIR=/usr/local/bin sh /tmp/omp-install.sh --binary; \
     rm -f /tmp/omp-install.sh
@@ -308,9 +330,14 @@ RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=lo
 # /home/paseo/.npm-global/bin comes first so runtime installs shadow the baked
 # copies. /opt/node24/bin is intentionally absent: `node` must stay Node 22.
 # PASEO_PASSWORD is intentionally absent: no value means no authentication.
+# PI_SELF_UPDATE_COMMAND is what makes `pi update` work from the GUI: the fresh
+# package lands in the writable state prefix that is already first on PATH, and
+# the /usr/local/bin/pi wrapper picks it up immediately instead of the daemon
+# having to be restarted.
 ENV PATH="/home/paseo/.npm-global/bin:/opt/agent-home/.local/bin:/home/paseo/.local/bin:/opt/android-platform-tools/platform-tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     SHELL="/bin/bash" \
     NPM_CONFIG_CACHE="/home/paseo/.npm/_cacache" \
+    PI_SELF_UPDATE_COMMAND="npm install -g --prefix /home/paseo/.npm-global --ignore-scripts --min-release-age=0 {installSpec}" \
     PASEO_RELAY_ENABLED="false" \
     PASEO_HOSTNAMES="true" \
     PASEO_DICTATION_ENABLED="false" \
