@@ -121,6 +121,10 @@ RUN set -eu; \
     mkdir -p /opt/node24; \
     tar -xJf /tmp/node24.tar.xz -C /opt/node24 --strip-components=1; \
     rm -f /tmp/node24.tar.xz; \
+    # Headers and docs are only needed to compile native addons against Node 24.
+    # Nothing here does that: dsh installs with --ignore-scripts and ships a
+    # prebuilt wasm payload, so the 67MB include tree is dead weight.
+    rm -rf /opt/node24/include /opt/node24/share/doc /opt/node24/share/man; \
     chmod -R a+rX /opt/node24; \
     /opt/node24/bin/node --version; \
     /opt/node24/bin/npm --version
@@ -145,6 +149,11 @@ RUN set -eu; \
 # Each package is installed on its own with one retry, so a flaky registry hit
 # on an optional CLI cannot fail the whole build; the verification step at the
 # end is the only hard gate.
+# opencode and kilo each ship an AVX2 binary plus a baseline fallback for
+# pre-AVX2 CPUs. Both launchers try the AVX2 binary first whenever the CPU has
+# it, so on any modern x86-64 host the baseline trees (~580MB) are never read.
+# Set KEEP_BASELINE_CLI=1 to keep them for older hosts.
+ARG KEEP_BASELINE_CLI=0
 RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=locked set -eu; \
     export HOME=/root; \
     export NPM_CONFIG_CACHE=/var/cache/paseo-npm; \
@@ -176,7 +185,16 @@ RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=lo
     install_npm_cli freebuff       freebuff; \
     # This image uses glibc. Keep both glibc CPU variants for the launcher.
     opencode_deps="$(npm root -g)/@opencode/cli/node_modules/@opencode"; \
-    rm -rf "${opencode_deps}/cli-linux-x64-musl" "${opencode_deps}/cli-linux-x64-baseline-musl"
+    rm -rf "${opencode_deps}/cli-linux-x64-musl" "${opencode_deps}/cli-linux-x64-baseline-musl"; \
+    # The grok postinstall also drops a versioned copy under $HOME/.grok. The
+    # daemon runs as uid 1000 with HOME=/home/paseo, so /root/.grok is never
+    # read at runtime — /usr/local/bin/grok resolves into the npm package's own
+    # bin/grok-native. 199MB of duplicate binary.
+    rm -rf /root/.grok; \
+    if [ "${KEEP_BASELINE_CLI}" != "1" ]; then \
+      rm -rf "${opencode_deps}/cli-linux-x64-baseline"; \
+      rm -rf "$(npm root -g)/@kilocode/cli/node_modules/@kilocode/cli-linux-x64-baseline"; \
+    fi
 
 # ---------------------------------------------------------------------------
 # Pi and Oh My Pi
@@ -273,7 +291,10 @@ RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=lo
     chown -R 1000:1000 /opt/agent-home; \
     # Installers also write to the inherited XDG paths under /home/paseo.
     # Set ownership here so the Devin payload is stored in just one layer.
-    find /home/paseo -xdev \( ! -uid 1000 -o ! -gid 1000 \) -exec chown -h 1000:1000 {} +
+    find /home/paseo -xdev \( ! -uid 1000 -o ! -gid 1000 \) -exec chown -h 1000:1000 {} +; \
+    # The Qoder installer unpacks a natives bundle into /tmp and leaves it
+    # behind; nothing reads it after the install finishes.
+    rm -rf /tmp/qodercli-natives-* /tmp/node-compile-cache
 
 # ---------------------------------------------------------------------------
 # DSH (DeepSeek Harness) + runtime-install helper
@@ -484,6 +505,8 @@ RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=lo
 RUN set -eu; \
     echo "node (daemon) : $(command -v node) $(node --version)"; \
     echo "node24 (dsh)  : /opt/node24/bin/node $(/opt/node24/bin/node --version)"; \
+    # Last root-owned layer: drop the compile caches the build left in /tmp.
+    rm -rf /tmp/node-compile-cache /tmp/qodercli-natives-* /tmp/opencode /tmp/kilo; \
     missing=0; \
     for bin in claude codex copilot opencode dsh freebuff pi omp adb cline gh docker; do \
       path="$(command -v "${bin}" || true)"; \
@@ -521,4 +544,7 @@ RUN set -eu; \
     export HOME=/home/paseo; \
     opencode --version; \
     pi --version; \
-    omp --version
+    omp --version; \
+    # Running the CLIs drops compile caches and unpacked natives into /tmp; this
+    # layer owns them, so they can be removed here instead of shipping.
+    rm -rf /tmp/node-compile-cache /tmp/opencode /tmp/kilo /tmp/qodercli-natives-*
