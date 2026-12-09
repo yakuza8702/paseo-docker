@@ -250,7 +250,14 @@ RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=lo
     if [ -x /opt/agent-home/.local/bin/qodercli ] && [ ! -e /opt/agent-home/.local/bin/qoder ]; then \
       ln -sf /opt/agent-home/.local/bin/qodercli /opt/agent-home/.local/bin/qoder; \
     fi; \
-    chmod -R a+rX /opt/agent-home; \
+    # The installers above drop their binaries and version stores under this
+    # HOME, and their own updaters have to write back into it. Hand the tree to
+    # uid 1000 and make sure the owner keeps write, so `cursor-agent update`,
+    # the agy/kiro/qoder installers and anything else can replace their files in
+    # place instead of forcing an image rebuild. a+rX keeps it readable and
+    # executable for every other user.
+    chmod -R u+rwX,a+rX /opt/agent-home; \
+    chown -R 1000:1000 /opt/agent-home; \
     # Installers also write to the inherited XDG paths under /home/paseo.
     # Set ownership here so the Devin payload is stored in just one layer.
     find /home/paseo -xdev \( ! -uid 1000 -o ! -gid 1000 \) -exec chown -h 1000:1000 {} +
