@@ -210,8 +210,21 @@ RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=lo
       > /usr/local/bin/pi; \
     chmod 755 /usr/local/bin/pi; \
     curl -fsSL --retry 3 https://omp.sh/install -o /tmp/omp-install.sh; \
-    PI_INSTALL_DIR=/usr/local/bin sh /tmp/omp-install.sh --binary; \
-    rm -f /tmp/omp-install.sh
+    # omp is one binary and `omp update` replaces the file it was started from,
+    # so the baked copy lives outside /usr/local/bin and a wrapper there prefers
+    # the writable copy under /home/paseo/.local/bin once one exists.
+    mkdir -p /usr/local/lib/omp; \
+    PI_INSTALL_DIR=/usr/local/lib/omp sh /tmp/omp-install.sh --binary; \
+    rm -f /tmp/omp-install.sh; \
+    printf '%s\n' \
+      '#!/bin/sh' \
+      '# Paseo: prefer the runtime-updated omp over the read-only image copy.' \
+      'if [ -x /home/paseo/.local/bin/omp ]; then' \
+      '  exec /home/paseo/.local/bin/omp "$@"' \
+      'fi' \
+      'exec /usr/local/lib/omp/omp "$@"' \
+      > /usr/local/bin/omp; \
+    chmod 755 /usr/local/bin/omp
 
 # ---------------------------------------------------------------------------
 # Agent CLIs from curl installers
@@ -301,7 +314,12 @@ RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=lo
       '#!/usr/bin/env bash' \
       'set -euo pipefail' \
       '# Paseo keeps running on Node 22; DSH is the only Node 24 consumer.' \
-      'DSH_ENTRY="/opt/node24/lib/node_modules/@deepseek-ai/dsh/lib/bin.js"' \
+      '# A runtime update installs into the writable prefix instead of the' \
+      '# read-only /opt/node24 tree; prefer it whenever it is there.' \
+      'DSH_ENTRY="/home/paseo/.dsh-global/lib/node_modules/@deepseek-ai/dsh/lib/bin.js"' \
+      'if [ ! -f "${DSH_ENTRY}" ]; then' \
+      '  DSH_ENTRY="/opt/node24/lib/node_modules/@deepseek-ai/dsh/lib/bin.js"' \
+      'fi' \
       'if [ ! -f "${DSH_ENTRY}" ]; then' \
       '  echo "dsh: entry point missing at ${DSH_ENTRY}" >&2' \
       '  exit 1' \
@@ -313,20 +331,53 @@ RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=lo
       '#!/usr/bin/env bash' \
       'set -euo pipefail' \
       '#' \
-      '# Installs an npm CLI into the writable state volume instead of the' \
-      '# read-only-for-uid-1000 image prefix. The prefix is first on PATH, so the' \
-      '# fresh binary shadows the copy baked into the image.' \
+      '# Runtime CLI updates. Three cases, all landing somewhere uid 1000 can' \
+      '# write, with the image copy left in place as the fallback:' \
+      '#' \
+      '#   <npm-package>  npm install -g --prefix /home/paseo/.npm-global, whose' \
+      '#                   bin dir is first on PATH and shadows the baked copy.' \
+      '#   omp             standalone binary; `omp update` replaces the file it was' \
+      '#                   started from, so the installer targets' \
+      '#                   /home/paseo/.local/bin and the /usr/local/bin/omp wrapper' \
+      '#                   prefers it.' \
+      '#   dsh[@version]   needs the Node 24 runtime, so it installs into its own' \
+      '#                   writable prefix with node24 npm and the /usr/local/bin/dsh' \
+      '#                   wrapper prefers it over /opt/node24.' \
       '#' \
       'PREFIX_DIR="/home/paseo/.npm-global"' \
+      'DSH_PREFIX_DIR="/home/paseo/.dsh-global"' \
+      'DSH_NPM_CLI=/opt/node24/lib/node_modules/npm/bin/npm-cli.js' \
+      'update_omp() {' \
+      '  local tmp' \
+      '  tmp="$(mktemp)"' \
+      '  curl -fsSL --retry 3 https://omp.sh/install -o "${tmp}"' \
+      '  PI_INSTALL_DIR=/home/paseo/.local/bin sh "${tmp}" --binary' \
+      '  rm -f "${tmp}"' \
+      '}' \
+      'update_dsh() {' \
+      '  mkdir -p "${DSH_PREFIX_DIR}"' \
+      '  npm_config_prefix="${DSH_PREFIX_DIR}" /opt/node24/bin/node "${DSH_NPM_CLI}" install -g --ignore-scripts "@deepseek-ai/dsh$1"' \
+      '}' \
       'if [ "$#" -eq 0 ]; then' \
-      '  printf "usage: paseo-cli-update <npm-package> [<npm-package> ...]\n" >&2' \
+      '  printf "usage: paseo-cli-update [omp | dsh[@version] | <npm-package> ...]\n" >&2' \
       '  exit 64' \
       'fi' \
-      'mkdir -p "${PREFIX_DIR}"' \
-      'npm install -g --prefix "${PREFIX_DIR}" "$@"' \
+      'npm_args=()' \
+      'for arg in "$@"; do' \
+      '  case "${arg}" in' \
+      '    omp) update_omp ;;' \
+      '    dsh) update_dsh "@next" ;;' \
+      '    dsh@*) update_dsh "${arg#dsh}" ;;' \
+      '    *) npm_args+=("${arg}") ;;' \
+      '  esac' \
+      'done' \
+      'if [ "${#npm_args[@]}" -gt 0 ]; then' \
+      '  mkdir -p "${PREFIX_DIR}"' \
+      '  npm install -g --prefix "${PREFIX_DIR}" "${npm_args[@]}"' \
+      'fi' \
       'printf "\n" ' \
-      'printf "paseo-cli-update: installed into %s/bin\n" "${PREFIX_DIR}"' \
-      'printf "paseo-cli-update: %s/bin is first on PATH, so the new binaries shadow the image copies.\n" "${PREFIX_DIR}"' \
+      'printf "paseo-cli-update: npm packages go to %s/bin, first on PATH.\n" "${PREFIX_DIR}"' \
+      'printf "paseo-cli-update: omp goes to /home/paseo/.local/bin, dsh to %s.\n" "${DSH_PREFIX_DIR}"' \
       'printf "paseo-cli-update: restart the daemon to pick up new entrypoints: docker compose restart paseo\n"' \
       > /usr/local/bin/paseo-cli-update; \
     chmod 755 /usr/local/bin/paseo-cli-update

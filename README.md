@@ -173,14 +173,25 @@ docker exec -it -u 1000 paseo paseo-cli-update --ignore-scripts @earendil-works/
 the one baked into the image. Follow with `docker compose restart paseo` when
 the daemon spawns that CLI.
 
-Refresh the bundled `omp` by pulling or rebuilding the image. Update `dsh`
-through its Node 24 runtime:
+`omp` and `dsh` are not plain npm installs either, and both now update at
+runtime through the same command:
 
 ```bash
-docker exec -u 0 paseo npm_config_prefix=/opt/node24 \
-  /opt/node24/bin/node /opt/node24/lib/node_modules/npm/bin/npm-cli.js \
-  install -g @deepseek-ai/dsh@0.2.2-rc.5
+docker exec -it -u 1000 paseo paseo-cli-update omp
+docker exec -it -u 1000 paseo paseo-cli-update dsh        # resolves @next
+docker exec -it -u 1000 paseo paseo-cli-update dsh@0.2.3-rc.1
 ```
+
+- `omp` is one binary whose `omp update` replaces the file it was started from.
+  The baked copy lives at `/usr/local/lib/omp/omp`; the installer targets
+  `/home/paseo/.local/bin` and the `/usr/local/bin/omp` wrapper prefers that
+  copy. After the first install `omp update` works on its own as well.
+- `dsh` needs the Node 24 runtime, so it installs into its own writable prefix
+  `/home/paseo/.dsh-global` using node24's npm, and the `/usr/local/bin/dsh`
+  wrapper prefers that entry point over `/opt/node24`.
+- The curl-installed CLIs under `/opt/agent-home` (agy, cursor-agent, qoder,
+  kiro-cli) own their tree as uid 1000, so their own updaters replace their
+  binaries in place; nothing shadows them and no restart is needed.
 
 ## Re-enabling the password
 
