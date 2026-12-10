@@ -213,15 +213,19 @@ RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=lo
     # the package tree and bin dir already are. The man page dirs go too: npm
     # symlinks a package's man pages into /usr/local/share/man/manN during a
     # global install (cline's updater installs kanban, which ships one), and
-    # that symlink fails with EACCES when the dir is root-owned.
+    # that symlink fails with EACCES when the dir is root-owned. The base
+    # image only ships man1; man5/man7 may not exist yet, so every path is
+    # guarded — npm creates a missing section dir at runtime under the now
+    # uid-1000-owned man dir.
     for _d in @anthropic-ai @openai @github @opencode cline @tencent-ai \
               glm-acp-agent @xai-official @kilocode @minimax-ai @qwen-code freebuff; do \
       [ -d "$(npm root -g)/${_d}" ] && chown -R 1000:1000 "$(npm root -g)/${_d}"; \
     done; \
-    chown 1000:1000 /usr/local /usr/local/share \
-      /usr/local/share/man /usr/local/share/man/man1 \
-      /usr/local/share/man/man5 /usr/local/share/man/man7 \
-      "$(npm root -g)" /usr/local/bin
+    for _p in /usr/local /usr/local/share /usr/local/share/man \
+              /usr/local/share/man/man1 /usr/local/share/man/man5 \
+              /usr/local/share/man/man7 "$(npm root -g)" /usr/local/bin; do \
+      [ -d "${_p}" ] && chown 1000:1000 "${_p}"; \
+    done
 
 # ---------------------------------------------------------------------------
 # Pi and Oh My Pi
