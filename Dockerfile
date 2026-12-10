@@ -207,11 +207,15 @@ RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=lo
     # image's own trees under node_modules (the daemon and its bundled npm)
     # stay root-owned on purpose: a blanket chown -R would copy them up into
     # this layer and add ~800MB. The node binary stays root-owned too.
+    # /usr/local itself goes to uid 1000 as well: claude's updater probes the
+    # npm prefix directory (npm config get prefix -> /usr/local) for write
+    # access and refuses to auto-update when it is not writable, even though
+    # the package tree and bin dir already are.
     for _d in @anthropic-ai @openai @github @opencode cline @tencent-ai \
               glm-acp-agent @xai-official @kilocode @minimax-ai @qwen-code freebuff; do \
       [ -d "$(npm root -g)/${_d}" ] && chown -R 1000:1000 "$(npm root -g)/${_d}"; \
     done; \
-    chown 1000:1000 "$(npm root -g)" /usr/local/bin
+    chown 1000:1000 /usr/local "$(npm root -g)" /usr/local/bin
 
 # ---------------------------------------------------------------------------
 # Pi and Oh My Pi
