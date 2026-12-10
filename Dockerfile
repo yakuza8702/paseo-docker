@@ -194,7 +194,18 @@ RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=lo
     if [ "${KEEP_BASELINE_CLI}" != "1" ]; then \
       rm -rf "${opencode_deps}/cli-linux-x64-baseline"; \
       rm -rf "$(npm root -g)/@kilocode/cli/node_modules/@kilocode/cli-linux-x64-baseline"; \
-    fi
+    fi; \
+    # Runtime self-update for every npm CLI above. They are baked in as root,
+    # but the container runs as uid 1000, and their native updaters
+    # (`opencode upgrade`, `codex update`, ...) run `npm install -g` against
+    # this same prefix: npm renames the old package tree aside, writes the
+    # lockfile into the node_modules root and recreates the /usr/local/bin
+    # symlink, so all three need write access. Hand the tree and the bin dir to
+    # uid 1000 here, inside the same layer that created the files, so the
+    # ownership is set at creation time and the image gains no extra bytes.
+    # The node binary itself stays root-owned: nothing replaces it at runtime.
+    chown -R 1000:1000 "$(npm root -g)"; \
+    chown 1000:1000 /usr/local/bin
 
 # ---------------------------------------------------------------------------
 # Pi and Oh My Pi
@@ -211,6 +222,11 @@ RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=lo
     export NPM_CONFIG_CACHE=/var/cache/paseo-npm; \
     npm install -g --ignore-scripts @earendil-works/pi-coding-agent; \
     npm install -g "npm@${NPM_VERSION}"; \
+    # Same runtime-self-update rule for the two packages this layer creates:
+    # uid 1000 must be able to rename their trees in place, so `npm install -g
+    # npm` and any npm-based update path work without a rebuild. Both are
+    # created here, so the chown costs the image nothing.
+    chown -R 1000:1000 "$(npm root -g)/npm" "$(npm root -g)/@earendil-works"; \
     # /usr/local is root-owned and uid 1000 cannot write to it, so `pi update`
     # refuses to replace the baked copy. Swap the symlink for a wrapper that
     # prefers the runtime-updated Pi under /home/paseo/.npm-global (the prefix
