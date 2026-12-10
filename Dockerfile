@@ -200,12 +200,18 @@ RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=lo
     # (`opencode upgrade`, `codex update`, ...) run `npm install -g` against
     # this same prefix: npm renames the old package tree aside, writes the
     # lockfile into the node_modules root and recreates the /usr/local/bin
-    # symlink, so all three need write access. Hand the tree and the bin dir to
-    # uid 1000 here, inside the same layer that created the files, so the
-    # ownership is set at creation time and the image gains no extra bytes.
-    # The node binary itself stays root-owned: nothing replaces it at runtime.
-    chown -R 1000:1000 "$(npm root -g)"; \
-    chown 1000:1000 /usr/local/bin
+    # symlink, so all three need write access. Hand each package directory
+    # this layer created, plus the node_modules root and the bin dir, to uid
+    # 1000 here, inside the same layer that created them, so the ownership is
+    # set at creation time and the image gains no extra bytes. The base
+    # image's own trees under node_modules (the daemon and its bundled npm)
+    # stay root-owned on purpose: a blanket chown -R would copy them up into
+    # this layer and add ~800MB. The node binary stays root-owned too.
+    for _d in @anthropic-ai @openai @github @opencode cline @tencent-ai \
+              glm-acp-agent @xai-official @kilocode @minimax-ai @qwen-code freebuff; do \
+      [ -d "$(npm root -g)/${_d}" ] && chown -R 1000:1000 "$(npm root -g)/${_d}"; \
+    done; \
+    chown 1000:1000 "$(npm root -g)" /usr/local/bin
 
 # ---------------------------------------------------------------------------
 # Pi and Oh My Pi
@@ -297,6 +303,12 @@ RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=lo
     if [ -x /opt/agent-home/.local/bin/qodercli ] && [ ! -e /opt/agent-home/.local/bin/qoder ]; then \
       ln -sf /opt/agent-home/.local/bin/qodercli /opt/agent-home/.local/bin/qoder; \
     fi; \
+    # The devin/qoder npm fallbacks land in the global node_modules tree; hand
+    # those package dirs to uid 1000 as well so their npm-based updaters can
+    # rename their own trees in place. Created here, so this costs nothing.
+    for _d in devin @qoder-ai; do \
+      [ -d "$(npm root -g)/${_d}" ] && chown -R 1000:1000 "$(npm root -g)/${_d}"; \
+    done; \
     # The installers above drop their binaries and version stores under this
     # HOME, and their own updaters have to write back into it. Hand the tree to
     # uid 1000 and make sure the owner keeps write, so `cursor-agent update`,
