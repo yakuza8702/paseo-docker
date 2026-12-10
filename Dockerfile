@@ -210,12 +210,18 @@ RUN --mount=type=cache,id=paseo-build-npm,target=/var/cache/paseo-npm,sharing=lo
     # /usr/local itself goes to uid 1000 as well: claude's updater probes the
     # npm prefix directory (npm config get prefix -> /usr/local) for write
     # access and refuses to auto-update when it is not writable, even though
-    # the package tree and bin dir already are.
+    # the package tree and bin dir already are. The man page dirs go too: npm
+    # symlinks a package's man pages into /usr/local/share/man/manN during a
+    # global install (cline's updater installs kanban, which ships one), and
+    # that symlink fails with EACCES when the dir is root-owned.
     for _d in @anthropic-ai @openai @github @opencode cline @tencent-ai \
               glm-acp-agent @xai-official @kilocode @minimax-ai @qwen-code freebuff; do \
       [ -d "$(npm root -g)/${_d}" ] && chown -R 1000:1000 "$(npm root -g)/${_d}"; \
     done; \
-    chown 1000:1000 /usr/local "$(npm root -g)" /usr/local/bin
+    chown 1000:1000 /usr/local /usr/local/share \
+      /usr/local/share/man /usr/local/share/man/man1 \
+      /usr/local/share/man/man5 /usr/local/share/man/man7 \
+      "$(npm root -g)" /usr/local/bin
 
 # ---------------------------------------------------------------------------
 # Pi and Oh My Pi
